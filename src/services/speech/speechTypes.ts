@@ -9,13 +9,13 @@ export type SpeechUnavailableReason =
 
 export interface SpeechCapabilities {
   supported: boolean
-  platform: 'windows' | 'android' | 'other'
+  platform: 'windows' | 'android' | 'linux' | 'other'
   architecture: string
   permission: SpeechPermissionState
   asrModelInstalled: boolean
   diarizationModelInstalled: boolean
   unavailableReason: SpeechUnavailableReason | null
-  /** The computer audio can be captured (Windows). */
+  /** The computer audio can be captured (Windows and Linux). */
   systemAudioSupported: boolean
 }
 

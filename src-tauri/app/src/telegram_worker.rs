@@ -2636,7 +2636,7 @@ fn audio_file_id(audio: &telegram::TelegramAudio) -> String {
         .unwrap_or_default()
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn transcribe(app: &AppHandle, token: &str, audio: &telegram::TelegramAudio) -> Result<String, String> {
     let state = app.state::<crate::services::speech_service::SpeechRuntimeState>();
     if state.phase.lock().map_err(|_| "No se pudo consultar el estado de voz.".to_string())?.is_active() {
@@ -2648,7 +2648,7 @@ fn transcribe(app: &AppHandle, token: &str, audio: &telegram::TelegramAudio) -> 
     crate::services::speech_service::transcribe_external_audio(app, &recognizer, &samples)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 fn transcribe(_app: &AppHandle, _token: &str, _audio: &telegram::TelegramAudio) -> Result<String, String> {
     Err("La transcripción de audios de Telegram no está disponible en esta plataforma.".to_string())
 }

@@ -318,7 +318,7 @@ pub(crate) async fn meeting_start_file_session(
             return Err(invalid("Ya hay una grabación o una transcripción en curso."));
         }
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     {
         let (file, path, duration_ms) = take_ready_upload(&app, &payload.media_id)?;
         // Transcribing a long file keeps going with the screen off.
@@ -372,7 +372,7 @@ pub(crate) async fn meeting_start_file_session(
         }
         Ok(StartFileSessionDto { session_id })
     }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
     {
         // Without a speech runtime the file is never read.
         let _ = (take_ready_upload, payload.media_id, payload.diarization_enabled);

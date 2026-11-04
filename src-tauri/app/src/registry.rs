@@ -81,6 +81,7 @@ fn route(command: &str) -> Option<Route> {
         "backend_chat_image_previews" => backend_chat_image_previews,
         "backend_classify_chat_file" => backend_classify_chat_file,
         "backend_save_library_catalog" => backend_save_library_catalog,
+        "backend_add_library" => backend_add_library,
         "backend_backup_status" => backend_backup_status,
         "backend_pick_backup_directory" => backend_pick_backup_directory,
         "backend_disable_backups" => backend_disable_backups,
@@ -385,6 +386,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "backend_chat_image_previews",
     "backend_classify_chat_file",
     "backend_save_library_catalog",
+    "backend_add_library",
     "backend_backup_status",
     "backend_pick_backup_directory",
     "backend_disable_backups",
@@ -1060,6 +1062,13 @@ fn backend_save_library_catalog(app: &AppHandle, window_label: &str, command: &s
         return Ok(refused);
     }
     Ok(Dispatch::Ready(reply_result(crate::library_catalog::backend_save_library_catalog(app.clone(), arg(command, args, "catalog")?, app.state()))))
+}
+
+fn backend_add_library(app: &AppHandle, window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    if let Some(refused) = refuse_host_libraries_change(window_label) {
+        return Ok(refused);
+    }
+    Ok(Dispatch::Ready(reply_result(crate::library_catalog::backend_add_library(app.clone(), arg(command, args, "library")?, app.state()))))
 }
 
 fn backend_backup_status(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {

@@ -65,7 +65,7 @@ enum SpeechDiarizationConfig {
     },
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub struct ResolvedDiarizationModel {
     pub segmentation: PathBuf,
     pub embedding: PathBuf,
@@ -76,7 +76,7 @@ pub struct ResolvedDiarizationModel {
 }
 
 /// Clustering threshold of the packaged embedding model.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub const DIARIZATION_CLUSTERING_THRESHOLD: f32 = 0.5;
 
 #[derive(Debug, Deserialize)]
@@ -149,7 +149,7 @@ fn profile_models_root<'a>(roots: &'a [PathBuf], profile: &SpeechModelProfile) -
 }
 
 /// The Whisper profile, the only speech recognition model.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn resolve_asr_model(
     app: &AppHandle,
     language: &str,
@@ -176,9 +176,9 @@ pub fn resolve_asr_model(
 }
 
 /// The Whisper model of the final pass (large-v3), when it is installed and
-/// passes its check. Only Windows bundles it, to run it on the GPU; without
-/// it there is no final pass.
-#[cfg(target_os = "windows")]
+/// passes its check. Only the desktop (Windows and Linux) bundles it, to run
+/// it on the GPU; without it there is no final pass.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn resolve_final_pass_model(app: &AppHandle) -> Option<PathBuf> {
     let manifest = parse_manifest().ok()?;
     let profile = manifest.profiles.iter().find(|profile| profile.final_pass.is_some())?;
@@ -204,7 +204,7 @@ fn parse_manifest() -> Result<SpeechModelManifest, String> {
 }
 
 /// Directory of an ASR profile whose files pass the size and SHA-256 check.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn verified_profile_root(app: &AppHandle, profile: &SpeechModelProfile) -> Result<PathBuf, String> {
     let models_root = ready_models_root(app, profile)?.ok_or_else(|| {
         format!("El modelo ASR {} no esta instalado o no supera su verificacion.", profile.profile_id)
@@ -214,7 +214,7 @@ fn verified_profile_root(app: &AppHandle, profile: &SpeechModelProfile) -> Resul
 
 /// The models root holding every file of `profile` verified by size and
 /// SHA-256, or `None` when no root does.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn ready_models_root(app: &AppHandle, profile: &SpeechModelProfile) -> Result<Option<PathBuf>, String> {
     let roots = model_roots(app)?;
     let models_root = profile_models_root(&roots, profile);
@@ -284,7 +284,7 @@ fn remove_undeclared_profiles(root: &Path, manifest: &SpeechModelManifest) {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn resolve_diarization_model(
     app: &AppHandle,
     language: &str,

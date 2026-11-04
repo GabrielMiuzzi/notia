@@ -137,11 +137,11 @@ mod services {
     pub mod spanish_transcript;
     pub mod audio_devices;
     pub mod speech_audio;
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     pub mod speech_levels;
     pub mod speech_model_repository;
     pub mod speech_service;
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     pub mod speech_file;
     pub mod speech_worker;
     pub mod telegram_audio;

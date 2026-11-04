@@ -270,7 +270,7 @@ fn with_record<T>(
 }
 
 /// Labels of this moment in the device's time zone.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 fn start_labels() -> MeetingStart {
     let now = chrono::Local::now();
     MeetingStart {
@@ -283,7 +283,7 @@ fn start_labels() -> MeetingStart {
 // --- Hooks of the speech session ------------------------------------------
 
 /// A Meeting session is starting: its record replaces the previous one.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, options: &MeetingSessionOptions) {
     let settings = options.settings.as_ref().map(AiSettingsInput::normalize);
     let Ok(mut inner) = lock(app) else { return };
@@ -309,7 +309,7 @@ pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, 
 /// A meeting transcribed from `file`. It exists before the first line of
 /// the file arrives and is processing from the start: there is nothing to
 /// capture and no live answers.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn begin_file(app: &AppHandle, session_id: &str, file: MeetingSourceFile, settings: Option<AiSettings>) {
     let Ok(mut inner) = lock(app) else { return };
     inner.live.cancel();
@@ -322,7 +322,7 @@ pub(crate) fn begin_file(app: &AppHandle, session_id: &str, file: MeetingSourceF
 }
 
 /// The recognizer confirmed `text`, spoken during `span` (ms of the recording).
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_line(app: &AppHandle, session_id: &str, span: Option<(u64, u64)>, text: &str) {
     if text.trim().is_empty() {
         return;
@@ -353,7 +353,7 @@ pub(crate) fn on_line(app: &AppHandle, session_id: &str, span: Option<(u64, u64)
 }
 
 /// The recording stopped and its speakers are being separated.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_processing(app: &AppHandle, session_id: &str, duration_ms: u64) {
     let changed = with_record(app, session_id, |record| {
         record.begin_processing(duration_ms);
@@ -367,7 +367,7 @@ pub(crate) fn on_processing(app: &AppHandle, session_id: &str, duration_ms: u64)
     }
 }
 
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_completed(app: &AppHandle, session_id: &str, transcript: &DiarizedTranscriptDto, duration_ms: u64) {
     let segments = transcript
         .segments
@@ -470,7 +470,7 @@ fn review_names(app: &AppHandle, meeting_id: &str, settings: &AiSettings) -> Res
 }
 
 /// The session failed: what was recognized stays as the transcript.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_interrupted(app: &AppHandle, session_id: &str) {
     let changed = with_record(app, session_id, |record| {
         if record.status != MeetingStatus::Completed {

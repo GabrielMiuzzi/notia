@@ -73,7 +73,7 @@ pub struct AudioMonitorResultDto {
 }
 
 /// Loudness from 0 to 1 of each open source; `None` for a closed one.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechLevelsEventDto {

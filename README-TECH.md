@@ -269,7 +269,7 @@ Fragmento de dictado remoto (`speech_remote_audio`):
 - Frecuencias admitidas: 8, 16, 22,05, 44,1 o 48 kHz; el servidor lleva todo a 16 kHz.
 - Una grabación dura como máximo 5 minutos y hay como máximo 4 abiertas.
 - `speech_remote_audio_cancel { sessionId }` descarta una grabación.
-- El reconocimiento funciona en Windows y Android. En Linux responde que no está disponible.
+- El reconocimiento funciona en Windows, Android y Linux (este último desde 2026-11-04, con los runtimes de Linux).
 
 ### Eventos del backend
 
@@ -370,8 +370,56 @@ Estado al cierre de los pendientes de la separación:
 
 - **Pruebas manuales:** falta probar en Android real y en Chrome y Firefox, de escritorio y de teléfono. La interfaz remota se probó con Edge sin ventana contra servidores Windows y Linux.
 - **Publicación y backups:** siguen siendo solo de Windows.
-- **Dictado remoto:** no está disponible en Linux (no hay reconocedor).
+- **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
+
+## Estado sincronizado de esta iteración: alta de bibliotecas en el backend
+
+**Problema.** Al agregar una biblioteca (en Linux, una carpeta copiada de Windows), el explorador mostraba error y la terminal registraba `library.switch_load … La biblioteca no está en el catálogo.`; tampoco aparecía el login del Owner. `handleLibraryAdded` (React) buscaba duplicados, agregaba la biblioteca al store y la seleccionaba; el catálogo se guardaba después, de forma asíncrona, desde `useLibraryCatalogPersistence`. El cambio de selección disparaba `library_open` y `app_auth_status` antes de que `backend_save_library_catalog` llegara al disco: el primero fallaba con «no está en el catálogo» y el segundo respondía `none`, así que no había login. No depende de la plataforma; en Linux se notó con una biblioteca nueva.
+
+**Cambio.** `backend_add_library { library: { id, name, path, androidTreeUri? } }` (`library_catalog.rs`) agrega y selecciona la carpeta en una sola escritura, bajo el lock del catálogo, y responde `{ library, catalog }` (la biblioteca seleccionada y el catálogo guardado):
+- Exige que el selector ya haya registrado el binding de `library.id` (`library_pick_directory` en escritorio y el selector SAF en Android lo hacen). Sin binding responde `NotFound` recuperable: «La carpeta elegida ya no está autorizada; elegila de nuevo.».
+- Una carpeta que ya estaba en el catálogo (el mismo grant Android, la misma ruta o, en escritorio, la misma raíz canónica) conserva su id, suma el grant Android si le faltaba y se selecciona; el binding que el selector creó para el id nuevo se revoca.
+- Desde una ventana cliente se rechaza igual que `backend_save_library_catalog` («Las bibliotecas del host se agregan, quitan y eligen en el host.»).
+
+`handleLibraryAdded` guarda los documentos pendientes, llama a `addLibraryToCatalog` (`libraryStorage.ts`) y carga en el store el catálogo devuelto con `hydrateLibraryCatalog`, que ahora invalida la caché de Mermaid si cambió la selección, como `setSelectedLibraryId`. Así la selección cambia recién cuando el backend ya guardó la biblioteca. La detección de duplicados salió de React y se quitó el reducer `updateLibraryAndroidTreeUri`, que quedó sin uso. `useLibraryCatalogPersistence` vuelve a guardar ese mismo catálogo, lo que no cambia nada.
+
+**Validaciones.** `cargo test -p notia-app` 487 aprobados, incluida la regresión `adding_a_picked_library_stores_and_selects_it_before_it_is_opened` (rechazo sin binding, catálogo y selección guardados antes de abrir, misma carpeta con el id original y binding nuevo revocado). `npx tsc -b` y ESLint sin errores; Vitest de bibliotecas 24 aprobados, con el test nuevo `libraryStorage.test.ts`. **Pendiente:** agregar la biblioteca migrada desde la ventana de Linux y confirmar el explorador y el login del Owner; repetirlo en Windows y Android.
+
+## Estado sincronizado de esta iteración: voz y Meeting en Linux
+
+Linux de escritorio (y el servidor headless de Linux) usa el mismo motor de voz que Windows: whisper.cpp con Vulkan para el reconocimiento en vivo y la segunda pasada con large-v3, sherpa-onnx para Silero VAD y la diarización, y captura del micrófono y del audio de la computadora.
+
+- **Compilación condicional.** Los `cfg(any(target_os = "windows", target_os = "android"))` del motor de voz, Meeting, el dictado remoto y la transcripción de audios de Telegram incluyen `target_os = "linux"`. `secret_clipboard` y Qwen3-TTS no cambian: siguen solo en Windows y Android. `cpal` pasa a ser dependencia también en Linux (usa ALSA, por eso el build necesita `alsa-lib`).
+- **Runtimes.** `whisper_runtime::runtime_path` resuelve `resources/whisper/runtime/linux-x86_64/libnotia_whisper.so` (en debug, la del checkout; en release, la de `resource_dir`). `sherpa_runtime` resuelve `resources/speech/runtime/linux-x86_64/libsherpa-onnx-c-api.so` y, como en Windows, carga antes `libonnxruntime.so` por ruta absoluta desde la misma carpeta. Nunca se busca en las rutas del sistema.
+- **Bridge whisper.cpp.** `bridge.cpp` en Linux x86_64 carga `libnotia_stt_ggml-vulkan.so` y la primera variante de CPU que el procesador admite (`zen4`, `icelake`, `skylakex`, `alderlake`, `haswell`, `sandybridge`, `sse42`, `x64`; ggml rechaza con score 0 las que no puede ejecutar). `scripts/build-whisper-runtime.sh` compila con `GGML_VULKAN=ON`, `GGML_CPU_ALL_VARIANTS=ON` y RUNPATH `$ORIGIN`, en `~/.cache/notia-native-build/whisper-linux`, y copia cada librería con su soname (sin symlinks, que el bundle no conserva). La salida está en `.gitignore`.
+- **sherpa-onnx.** `scripts/install-speech.sh` descarga en Linux `sherpa-onnx-v1.13.4-linux-x64-shared-lib.tar.bz2` de la release oficial, verifica su SHA-256 (`3e7ce803…64d1fa`) y copia `libsherpa-onnx-c-api.so` y `libonnxruntime.so`.
+- **GPU y segunda pasada.** `WhisperEngine::load` pide Vulkan en Windows y Linux. `resolve_final_pass_model`, `ready_models_root` y `load_final_pass` se compilan en Linux: si large-v3 está instalado y el motor corre en GPU, hay segunda pasada; si no, queda el texto en vivo.
+- **Audio de la computadora.** `SYSTEM_AUDIO_SUPPORTED` (`speech_audio`) vale para Windows y Linux, y de ahí sale `systemAudioSupported` en las capacidades. En Linux, `LinuxMonitorCapture` lanza `parec --device=@DEFAULT_MONITOR@ --format=float32le --rate=16000 --channels=1 --raw`, que entrega el audio ya a 16 kHz mono, y lo pasa al mismo `MeetingMixer` que WASAPI. Si `parec` no existe o termina en los primeros 300 ms, con el micrófono activo la captura sigue solo con el micrófono (se registra un warning) y sin micrófono el error se informa. Al cerrar, se mata el proceso y termina el hilo lector.
+- **Dispositivos.** En Linux se usan el micrófono y la salida predeterminados; `audio_devices` sigue informando `supported: false` y el selector de dispositivos queda solo en Windows.
+- **Contrato.** `SpeechCapabilitiesDto.platform` suma `"linux"`. `parseSpeechCapabilities` lo acepta y `SpeechCapabilities.platform` lo incluye en su tipo. Los textos de Meeting dicen «Windows y Linux».
+- **Smoke tests.** `whisper_recognizer::native_smoke_tests` y `speech_service::tests::final_pass_probe_recordings` (ignorados) se compilan también en Linux con las rutas de sus runtimes. Hay que correrlos con `--test-threads=1`: dos motores cargados a la vez en el mismo proceso terminaron en SIGSEGV; la app usa un solo worker de voz.
+
+### Validaciones
+
+| Validación | Resultado |
+|---|---|
+| `cargo check` (CachyOS, RTX 4070 SUPER) | Sin errores; `notia-app` pasa de 142 a 61 warnings y ninguno es de los archivos tocados. |
+| `cargo test -p notia-app` | 486 aprobados, 10 ignorados. |
+| `cargo test -p notia-backend-core` | 817 aprobados; falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba. |
+| `native_smoke_tests::loads_decodes_silence_and_recycles` | Aprobado. |
+| `native_smoke_tests::transcribes_probe_recordings` con `samples/jfk.wav` | 11 s de audio en 5,9 s (debug, idioma `es`). |
+| `final_pass_probe_recordings` con `jfk.wav` | Diarización (1 hablante), segunda pasada turbo en 3,3 s y large-v3 en 5,1 s. |
+| `parec` del monitor predeterminado | Entrega audio float de 16 kHz mono. |
+| `npx tsc -b`, ESLint de lo tocado, Vitest de `services/speech` y `views/meeting` | Sin errores; 57 tests aprobados. `MeetingViewPhone.test.tsx` no carga por `localStorage` indefinido en Node 26, igual que antes del cambio. |
+| `npm run dev:tauri` | La ventana arranca y los runtimes y modelos quedan en `target/debug/resources`. |
+
+### Pendientes
+
+- Grabar una reunión real desde la ventana de Linux (micrófono y audio de la computadora, medidores, pausa) y transcribir un archivo desde Meeting.
+- Probar el dictado del chat y los audios de Telegram en Linux.
+- `tauri build` (AppImage/deb) con los recursos de Linux.
+- Linux sin `parec` (sin `libpulse`) ni driver Vulkan: debería caer en solo micrófono y en CPU.
 
 ## Estado sincronizado de esta iteración: rediseño del shell
 
@@ -476,7 +524,7 @@ Los 15 fallos de `notia-app` y los 5 de `notia-backend-core` se corrigieron. Cad
 ### Linux
 
 - `libloading` pasó a ser dependencia general de `notia-app`.
-- Fuera de Windows y Android, las sesiones y la preparación del reconocimiento de voz responden «El reconocimiento de voz nativo todavía no está disponible en esta plataforma.».
+- Desde 2026-11-04 Linux tiene el reconocimiento de voz completo (ver «voz y Meeting en Linux»). Fuera de Windows, Android y Linux, las sesiones responden que el reconocimiento no está disponible.
 - Receta usada (WSL Ubuntu, sin compilador C del sistema):
   1. `rustup` con perfil mínimo y Zig 0.14.1 como compilador C/C++ y linker.
   2. Wrappers `zigcc`/`zigcxx`: descartan `--target=*` de Rust, cambian `-lgcc_s` por `-lunwind` y compilan con `-target x86_64-linux-gnu.2.31`.
@@ -484,6 +532,8 @@ Los 15 fallos de `notia-app` y los 5 de `notia-backend-core` se corrigieron. Cad
   4. `cargo build --locked --no-default-features` desde `src-tauri`.
 
   Con un `gcc` del sistema alcanza con el paso 4.
+
+- **Ventana en Linux (`app`)**: `src-tauri/tauri.linux.conf.json` reemplaza `bundle.resources` de `tauri.conf.json` solo en Linux (Tauri lo fusiona por plataforma; los arrays se reemplazan, no se combinan). Cambia los runtimes `windows-x86_64` de Whisper y Stable Diffusion por `resources/whisper/runtime/linux-x86_64/` y conserva `whisper-large-v3/`; sin el override, `tauri-build` falla porque los globs de Windows no encuentran archivos. `build.rs` sigue exigiendo Whisper turbo, Silero VAD y los modelos de diarización (Git LFS). Requisitos en Arch/CachyOS: `webkit2gtk-4.1`, `libayatana-appindicator`, `cmake`, `git-lfs`, `vulkan-headers`, `spirv-headers`, `shaderc` y `libpulse`. Validado en CachyOS: `cargo build` y `npm run dev:tauri` arrancan la ventana sin errores; no se probaron las funciones en esa ventana ni el empaquetado (`tauri build`).
 
 ### Validaciones ejecutadas
 
@@ -5487,7 +5537,7 @@ Todos los comandos de la aplicación están en el registro de `notia-app` (`src-
 | `filesystem::watch` | `stop_library_tree_watch` | `libraryTreeWatchRuntime` |
 | `finance` | `finance_dev_list_tables`, `finance_dev_query_table`, `finance_dev_query_sql`, `finance_dev_seed_demo_data`, `finance_clear_all_data` | `financeService` |
 | `finance_screen` | `finance_overview`, `finance_movements`, `finance_products`, `finance_salary_savings` | `financeService` |
-| `library_catalog` | `backend_library_catalog`, `backend_save_library_catalog` | `libraryStorage` |
+| `library_catalog` | `backend_library_catalog`, `backend_save_library_catalog`, `backend_add_library` | `libraryStorage` |
 | `library_config` | `backend_read_library_config`, `backend_write_library_config`, `backend_ensure_library_config` | `libraryConfig` |
 | `library_graph` | `backend_library_graph`, `library_link_targets`, `library_link_suggestions`, `backend_library_graph_search`, `backend_library_search` | `libraryLinkRuntime`, `librarySearchGraphIndex`, `useLibraryGraphData` |
 | `library_registry` | `revoke_library_binding` | `libraryRuntime` |
@@ -6244,7 +6294,7 @@ Sigue el artboard *1b · Subir audio o video* del lienzo. La pantalla lista tien
 - vitest 336 pruebas: panel de carga, pestañas con teclado, panel de procesamiento de un archivo y servicio de carga (orden, cancelación e inicio).
 - `tsc`, `eslint` y `vite build` sin errores.
 - Captura del panel en tema oscuro y claro comparada con el artboard.
-- `cargo check` para Android: 61 advertencias. Linux (WSL): notia-app 308 y backend-core 360 aprobados, 144 advertencias. Las mismas advertencias que antes. En Linux no hay runtime de voz, así que `meeting_start_file_session` responde que no está integrado.
+- `cargo check` para Android: 61 advertencias. Linux (WSL): notia-app 308 y backend-core 360 aprobados, 144 advertencias. Las mismas advertencias que antes. En ese momento Linux no tenía runtime de voz; desde 2026-11-04 sí (ver «voz y Meeting en Linux»).
 - Pendiente:
   - transcribir un archivo real de principio a fin con Whisper y la separación de hablantes en Windows;
   - probar Android en un dispositivo (selector, cargas grandes y trabajo en primer plano);

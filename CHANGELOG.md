@@ -1,3 +1,6 @@
+[2026-11-04 02:55:26 -03:00] Se corrigió el alta de bibliotecas: backend_add_library guarda y selecciona la carpeta antes de abrirla, evitando «La biblioteca no está en el catálogo» y la falta del login del Owner.
+[2026-11-04 02:47:18 -03:00] Se habilitaron el reconocimiento de voz, Meeting (micrófono y audio de la computadora por parec), la segunda pasada con large-v3 en GPU y la diarización en Linux, con runtimes whisper.cpp (Vulkan) y sherpa-onnx para linux-x86_64.
+[2026-11-04 02:16:49 -03:00] Se agregó src-tauri/tauri.linux.conf.json para compilar y ejecutar la ventana en Linux sin los recursos exclusivos de Windows, y se documentaron los requisitos de Arch/CachyOS.
 [2026-09-22 11:43:15 -03:00] Se separó la validación de títulos visibles y nombres de rutas en Task Manager, permitiendo separadores en títulos de tickets sin relajar las validaciones de rutas.
 [2026-09-22 00:38:58 -03:00] Se separaron los límites de lectura y mutación de documentos y se agregaron previews raster acotados para imágenes persistidas en chats Markdown.
 [2026-09-21 21:09:15 -03:00] Se enrutan las lecturas y escrituras Markdown existentes del agente por la identidad de biblioteca y su revisión segura, conservando filesystemEngine para operaciones no documentales y de árbol.
