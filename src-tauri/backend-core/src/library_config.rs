@@ -283,6 +283,8 @@ fn normalize_ai(value: &Value) -> Value {
         ollama_url: text(&["ollamaUrl", "baseUrl"]),
         api_key: text(&["apiKey"]),
         selected_model: text(&["selectedModel", "model"]),
+        image_model: text(&["imageModel"]),
+        routing_model: text(&["routingModel"]),
         thinking_enabled: value.get("thinkingEnabled").and_then(Value::as_bool) != Some(false),
         thinking_level: match value.get("thinkingLevel").and_then(Value::as_str) {
             Some("low") => crate::ai_settings::ThinkingLevel::Low,
@@ -300,12 +302,17 @@ fn normalize_ai(value: &Value) -> Value {
         "ollamaUrl": settings.ollama_url,
         "apiKey": settings.api_key,
         "selectedModel": settings.selected_model,
+        "imageModel": settings.image_model,
+        "routingModel": settings.routing_model,
         "thinkingEnabled": settings.thinking_enabled,
         "thinkingLevel": settings.thinking_level.as_str(),
         "progressMode": progress_mode,
         "showPlan": enabled("showPlan"),
         "showReasoningSummary": enabled("showReasoningSummary"),
         "editProgressMessage": enabled("editProgressMessage"),
+        "skipConfirmation": crate::tool_confirmations::normalize_skip_confirmation(
+            value.get(crate::tool_confirmations::SKIP_CONFIRMATION_KEY),
+        ),
     })
 }
 
@@ -328,6 +335,33 @@ fn normalize_telegram(value: &Value) -> Value {
 /// Whether the library's agent may write to the Owner by itself.
 pub fn autonomous_agent_enabled(config: &Value) -> bool {
     config.pointer("/telegram/autonomousAgent").and_then(Value::as_bool) != Some(false)
+}
+
+/// Marker the settings send to erase the AI credential on purpose.
+pub const CLEAR_AI_KEY_FIELD: &str = "clearApiKey";
+
+/// An empty AI credential in a configuration about to be stored does not
+/// erase the stored one: a window that has not read the key yet (a copy
+/// that just synced, a library still opening) would otherwise wipe it, and
+/// a client's copy would wipe the host's. Only `clearApiKey: true` (the
+/// person emptied the field in the settings) erases it. The marker is
+/// always removed.
+pub fn keep_stored_ai_key(incoming: &mut Value, stored: Option<&Value>) {
+    let Some(ai) = incoming.get_mut("ia").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let clear = ai.remove(CLEAR_AI_KEY_FIELD).and_then(|value| value.as_bool()) == Some(true);
+    let empty = ai.get("apiKey").and_then(Value::as_str).is_none_or(|key| key.trim().is_empty());
+    if clear || !empty {
+        return;
+    }
+    let stored_key = stored
+        .and_then(|stored| stored.pointer("/ia/apiKey"))
+        .and_then(Value::as_str)
+        .filter(|key| !key.trim().is_empty());
+    if let Some(key) = stored_key {
+        ai.insert("apiKey".into(), Value::String(key.to_string()));
+    }
 }
 
 #[cfg(test)]
@@ -465,11 +499,21 @@ mod tests {
     fn ai_preferences_are_normalized_and_legacy_keys_are_read() {
         let normalized = normalize_library_config(&json!({
             "contextDefaultsVersion": 1,
-            "ia": { "baseUrl": " http://Host:11434/api ", "model": " qwen3 ", "thinkingLevel": "x", "showPlan": false },
+            "ia": {
+                "baseUrl": " http://Host:11434/api ",
+                "model": " qwen3 ",
+                "imageModel": " gemma4 ",
+                "thinkingLevel": "x",
+                "showPlan": false,
+                "skipConfirmation": ["log_water", "read_library_document"]
+            },
         }));
         let ai = &normalized.config["ia"];
         assert_eq!(ai["ollamaUrl"], "http://host:11434");
         assert_eq!(ai["selectedModel"], "qwen3");
+        assert_eq!(ai["imageModel"], "gemma4");
+        assert_eq!(ai["routingModel"], "");
+        assert_eq!(ai["skipConfirmation"], json!(["log_water"]));
         assert_eq!(ai["thinkingLevel"], "medium");
         assert_eq!(ai["progressMode"], "minimal");
         assert_eq!(ai["showPlan"], false);
@@ -493,4 +537,35 @@ mod tests {
         assert!(parse_library_config("{").is_err());
         assert!(parse_library_config(&" ".repeat(MAX_LIBRARY_CONFIG_BYTES + 1)).is_err());
     }
+
+    #[test]
+    fn an_empty_ai_key_never_erases_the_stored_one_unless_asked() {
+        let stored = json!({ "ia": { "apiKey": "guardada", "selectedModel": "qwen3" } });
+        let mut empty = json!({ "ia": { "apiKey": "", "selectedModel": "otro" } });
+        keep_stored_ai_key(&mut empty, Some(&stored));
+        assert_eq!(empty["ia"]["apiKey"], "guardada");
+        assert_eq!(empty["ia"]["selectedModel"], "otro");
+
+        let mut missing = json!({ "ia": { "selectedModel": "otro" } });
+        keep_stored_ai_key(&mut missing, Some(&stored));
+        assert_eq!(missing["ia"]["apiKey"], "guardada");
+
+        let mut replaced = json!({ "ia": { "apiKey": "nueva" } });
+        keep_stored_ai_key(&mut replaced, Some(&stored));
+        assert_eq!(replaced["ia"]["apiKey"], "nueva");
+
+        let mut cleared = json!({ "ia": { "apiKey": "", "clearApiKey": true } });
+        keep_stored_ai_key(&mut cleared, Some(&stored));
+        assert_eq!(cleared["ia"]["apiKey"], "");
+        assert!(cleared["ia"].get("clearApiKey").is_none());
+
+        let mut without_ai = json!({ "inkMath": {} });
+        keep_stored_ai_key(&mut without_ai, Some(&stored));
+        assert!(without_ai.get("ia").is_none());
+
+        let mut first = json!({ "ia": { "apiKey": "" } });
+        keep_stored_ai_key(&mut first, None);
+        assert_eq!(first["ia"]["apiKey"], "");
+    }
+
 }

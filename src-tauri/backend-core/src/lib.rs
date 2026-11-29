@@ -19,6 +19,7 @@ pub mod browser;
 pub mod speaker_clustering;
 pub mod timed_transcript;
 pub mod catalog;
+pub mod tool_confirmations;
 pub mod chat_agents;
 pub mod chat_attachments;
 pub mod chat_context;
@@ -98,6 +99,7 @@ pub mod weather;
 pub mod web_search;
 pub mod webhooks;
 pub mod whatsapp;
+pub mod workflows;
 pub mod wiki_links;
 
 pub use agent::{
@@ -116,11 +118,11 @@ pub use paths::{
     normalize_prompt_file_name, validate_agent_path, validate_logical_library_path, AgentPath,
     AgentPathKind, LogicalLibraryPath, ScopedAgentPath, ScopedLibraryPath, AGENT_DIRECTORY,
     DEFAULT_PROMPT_FILE, MEMORY_DIRECTORY, MEMORY_FILE, PROMPTS_DIRECTORY, RULES_FILE,
-    SKILLS_DIRECTORY, THOUGHTS_FILE, BIOGRAPHY_FILE, TALK_FILE, PEOPLE_FILE, IMPROVE_FILE,
+    SKILLS_DIRECTORY, THOUGHTS_FILE, BIOGRAPHY_FILE, TALK_FILE, PEOPLE_FILE, WORDS_FILE, IMPROVE_FILE,
 };
 pub use ports::{
     load_biography_for_context, load_memory_for_context, load_people_for_context, load_prompt_for_context, load_rules_for_context,
-    load_skills_for_context, load_talk_for_context, load_thoughts_for_context, save_memory_for_context, synchronize_default_prompt_for_context,
+    load_skills_for_context, load_talk_for_context, load_thoughts_for_context, load_words_for_context, save_memory_for_context, synchronize_default_prompt_for_context,
     AgentFileRepository, AgentSkill, AgentStateRepository, DocumentRepository, LibraryDescriptor,
     LibraryRepository, ScopedDocumentRepository,
 };

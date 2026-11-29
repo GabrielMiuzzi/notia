@@ -99,6 +99,12 @@ pub trait AgentStateRepository: Send + Sync {
         Ok(None)
     }
 
+    /// Words the transcription mishears and how they are written
+    /// (`.agent/memory/words.md`), stored once per library like the memory.
+    fn load_words(&self, _library_id: &str) -> Result<Option<String>, BackendError> {
+        Ok(None)
+    }
+
     fn load_skills(&self, _library_id: &str) -> Result<Vec<AgentSkill>, BackendError> {
         Ok(Vec::new())
     }
@@ -200,6 +206,15 @@ pub fn load_people_for_context(
     let authorized = authorize_agent_path(context, ".agent/memory/people.md")?;
     debug_assert_eq!(authorized.path().kind(), AgentPathKind::People);
     state.load_people(authorized.library_id())
+}
+
+pub fn load_words_for_context(
+    state: &dyn AgentStateRepository,
+    context: &BackendRequestContext,
+) -> Result<Option<String>, BackendError> {
+    let authorized = authorize_agent_path(context, crate::agent_workspace::WORDS_PATH)?;
+    debug_assert_eq!(authorized.path().kind(), AgentPathKind::Words);
+    state.load_words(authorized.library_id())
 }
 
 pub fn save_memory_for_context(

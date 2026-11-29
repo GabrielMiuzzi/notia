@@ -83,6 +83,9 @@ struct MeetingInner {
     settings: Option<AiSettings>,
     /// The part of the library the meeting's AI consults.
     ai_context: Option<MeetingAiContext>,
+    /// The library the meeting belongs to: its `words.md` corrects what the
+    /// recognizer misheard in every AI pass.
+    library_id: Option<String>,
     live: LiveAnswers,
 }
 
@@ -228,6 +231,16 @@ fn with_library_passages(app: &AppHandle, kind: MeetingAiKind, prompt: &str, lib
     }
 }
 
+/// `prompt` with the corrections of the meeting library's `words.md`, so
+/// every AI pass over the transcript writes those words right.
+fn with_transcription_words(app: &AppHandle, prompt: &str) -> String {
+    let library_id = lock(app).ok().and_then(|inner| inner.library_id.clone());
+    match library_id.and_then(|library_id| crate::agent_workspace::transcription_words(app, &library_id)) {
+        Some(words) => format!("{prompt}\n\n{words}"),
+        None => prompt.to_string(),
+    }
+}
+
 /// Reads the library context in the background so the first request of the
 /// recording does not wait for it.
 fn warm_library_corpus(app: AppHandle, context: MeetingAiContext) {
@@ -250,7 +263,7 @@ fn complete_text(
     prompt: &str,
     library: Option<&LibraryLookup>,
 ) -> Result<String, BackendError> {
-    let prompt = with_library_passages(app, kind, prompt, library);
+    let prompt = with_transcription_words(app, &with_library_passages(app, kind, prompt, library));
     crate::ai_tasks::complete(app, settings, kind.system_prompt(), &prompt, Vec::new())
 }
 
@@ -298,6 +311,10 @@ pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, 
     inner.record = Some(record);
     inner.settings = settings;
     inner.ai_context = options.ai_context.clone();
+    inner.library_id = options
+        .library_id
+        .clone()
+        .or_else(|| options.ai_context.as_ref().map(|context| context.library_id.clone()));
     drop(inner);
     announce(app, session_id);
     if let Some(context) = options.ai_context.clone() {
@@ -310,13 +327,20 @@ pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, 
 /// the file arrives and is processing from the start: there is nothing to
 /// capture and no live answers.
 #[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
-pub(crate) fn begin_file(app: &AppHandle, session_id: &str, file: MeetingSourceFile, settings: Option<AiSettings>) {
+pub(crate) fn begin_file(
+    app: &AppHandle,
+    session_id: &str,
+    file: MeetingSourceFile,
+    settings: Option<AiSettings>,
+    library_id: Option<String>,
+) {
     let Ok(mut inner) = lock(app) else { return };
     inner.live.cancel();
     inner.record = Some(MeetingRecord::from_file(session_id, start_labels(), file));
     // Only the review uses them: a file has no live answers or Notas IA.
     inner.settings = settings;
     inner.ai_context = None;
+    inner.library_id = library_id;
     drop(inner);
     announce(app, session_id);
 }
@@ -486,7 +510,7 @@ pub(crate) fn on_interrupted(app: &AppHandle, session_id: &str) {
 
 /// A meeting saved before becomes the current one, finished. Never over a
 /// recording or one still separating speakers.
-pub(crate) fn open_saved(app: &AppHandle, archive: MeetingArchive) -> Result<(), BackendError> {
+pub(crate) fn open_saved(app: &AppHandle, library_id: &str, archive: MeetingArchive) -> Result<(), BackendError> {
     let meeting_id = archive.record.id.clone();
     {
         let mut inner = lock(app)?;
@@ -497,6 +521,7 @@ pub(crate) fn open_saved(app: &AppHandle, archive: MeetingArchive) -> Result<(),
         inner.record = Some(archive.record.reopened());
         inner.settings = None;
         inner.ai_context = archive.ai_context;
+        inner.library_id = Some(library_id.to_string());
     }
     announce(app, &meeting_id);
     Ok(())
@@ -586,7 +611,7 @@ fn run_answer(app: &AppHandle, job: AnswerJob) -> Option<AnswerJob> {
         });
         let _ = app.emit(ANSWER_EVENT, json!({ "meetingId": job.meeting_id, "answerId": job.answer_id, "text": text }));
     };
-    let prompt = with_library_passages(app, MeetingAiKind::LiveAnswer, &job.prompt, job.library.as_ref());
+    let prompt = with_transcription_words(app, &with_library_passages(app, MeetingAiKind::LiveAnswer, &job.prompt, job.library.as_ref()));
     let result = crate::ai_tasks::stream_complete(
         app,
         &job.settings,
@@ -651,55 +676,67 @@ fn finish_notes(app: &AppHandle, job: NotesJob) {
     }
 }
 
-/// The automatic notes passes of the recording `meeting_id`, on their own
-/// thread: each one when it is due, and a last one with what was said
-/// since the previous pass when the recording stops.
+/// The automatic notes passes of the recording `meeting_id`: each one when
+/// it is due, and a last one with what was said since the previous pass
+/// when the recording stops. A task of the async runtime looks every tick
+/// without holding a thread; each look runs on the blocking pool.
 fn spawn_notes_schedule(app: AppHandle, meeting_id: String) {
-    let spawned = std::thread::Builder::new().name("notia-meeting-notes".to_string()).spawn(move || loop {
-        std::thread::sleep(NOTES_SCHEDULE_TICK);
-        let (live, due, enabled, running) = {
-            let Ok(inner) = lock(&app) else { return };
-            let Some(record) = inner.record.as_ref().filter(|record| record.id == meeting_id) else { return };
-            let notes = &record.ai_notes;
-            (record.status == MeetingStatus::Live, record.notes_pass_due(now_ms()), notes.enabled, notes.running)
-        };
-        if live {
-            if !due {
-                continue;
+    crate::host::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(NOTES_SCHEDULE_TICK).await;
+            let (app, meeting_id) = (app.clone(), meeting_id.clone());
+            let go_on = crate::host::async_runtime::spawn_blocking(move || notes_schedule_step(&app, &meeting_id)).await;
+            if !go_on.unwrap_or_else(|_| {
+                log::warn!("[notia:meeting] a look of the notes schedule failed");
+                false
+            }) {
+                return;
             }
-            match begin_notes(&app, &meeting_id, false) {
-                Ok(Some(job)) => finish_notes(&app, job),
-                // Nothing new, or no AI: the next look is one interval later.
-                started => {
-                    if let Err(error) = started {
-                        log::warn!("[notia:meeting] the automatic notes pass did not start ({:?})", error.code);
-                    }
-                    let postponed = with_record(&app, &meeting_id, |record| {
-                        record.ai_notes.next_pass_at = Some(now_ms() + meeting_ai::NOTES_PASS_INTERVAL_MS);
-                        Ok(())
-                    });
-                    if postponed.is_ok() {
-                        announce(&app, &meeting_id);
-                    }
+        }
+    });
+}
+
+/// One look of the notes schedule; whether it should look again.
+fn notes_schedule_step(app: &AppHandle, meeting_id: &str) -> bool {
+    let (live, due, enabled, running) = {
+        let Ok(inner) = lock(app) else { return false };
+        let Some(record) = inner.record.as_ref().filter(|record| record.id == meeting_id) else { return false };
+        let notes = &record.ai_notes;
+        (record.status == MeetingStatus::Live, record.notes_pass_due(now_ms()), notes.enabled, notes.running)
+    };
+    if live {
+        if !due {
+            return true;
+        }
+        match begin_notes(app, meeting_id, false) {
+            Ok(Some(job)) => finish_notes(app, job),
+            // Nothing new, or no AI: the next look is one interval later.
+            started => {
+                if let Err(error) = started {
+                    log::warn!("[notia:meeting] the automatic notes pass did not start ({:?})", error.code);
+                }
+                let postponed = with_record(app, meeting_id, |record| {
+                    record.ai_notes.next_pass_at = Some(now_ms() + meeting_ai::NOTES_PASS_INTERVAL_MS);
+                    Ok(())
+                });
+                if postponed.is_ok() {
+                    announce(app, meeting_id);
                 }
             }
-            continue;
         }
-        if !enabled {
-            return;
-        }
-        // The pass the person called finishes before the last one.
-        if running {
-            continue;
-        }
-        if let Ok(Some(job)) = begin_notes(&app, &meeting_id, false) {
-            finish_notes(&app, job);
-        }
-        return;
-    });
-    if let Err(error) = spawned {
-        log::warn!("[notia:meeting] notes schedule thread not started: {error}");
+        return true;
     }
+    if !enabled {
+        return false;
+    }
+    // The pass the person called finishes before the last one.
+    if running {
+        return true;
+    }
+    if let Ok(Some(job)) = begin_notes(app, meeting_id, false) {
+        finish_notes(app, job);
+    }
+    false
 }
 
 // --- Commands ---------------------------------------------------------------

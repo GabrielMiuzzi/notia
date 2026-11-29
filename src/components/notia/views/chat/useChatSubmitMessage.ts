@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { loadChatDocument, type StoredChatDocument, type StoredChatMessage } from '../../../../services/chat/chatDocumentStorage'
+import { loadChatDocument, type StoredChatAttachment, type StoredChatDocument, type StoredChatMessage } from '../../../../services/chat/chatDocumentStorage'
 import { DEFAULT_CHAT_SETTINGS } from '../../../../services/chat/chatAgentsRuntime'
 import { createChatDraftFile } from '../../../../services/chat/chatSessionStorage'
 import { checkAiHealth } from '../../../../services/ai/aiRuntime'
@@ -33,7 +33,7 @@ export function useChatSubmitMessage(
   deps: UseChatSubmitMessageDependencies,
   state: UseChatSubmitMessageState,
 ): {
-  submitMessage: (rawMessage: string, undoOperationId?: string, fromQueue?: boolean) => Promise<void>
+  submitMessage: (rawMessage: string, undoOperationId?: string, fromQueue?: boolean, attachments?: StoredChatAttachment[]) => Promise<void>
   cancelActiveReply: () => void
   interjectMessage: (rawMessage: string) => Promise<ChatInterruptDecision>
 } {
@@ -54,7 +54,7 @@ export function useChatSubmitMessage(
     effectiveSelectedContextMode,
     selectedLibraryFilePaths,
     selectedLibraryFileOptions,
-    selectedImageAttachments,
+    selectedImageAttachments: composerAttachments,
     selectedFileContextMode,
     selectedLibraryFolderPaths = [],
     libraryRagEnabled = true,
@@ -149,18 +149,25 @@ export function useChatSubmitMessage(
     return interjectChatTurn(turn.requestId, message)
   }
 
-  /** `fromQueue`: a message the person typed during an earlier turn; the composer keeps what they write now. */
-  const submitMessage = async (rawMessage: string, undoOperationId?: string, fromQueue = false) => {
+  /**
+   * `fromQueue`: a message the person typed during an earlier turn; the
+   * composer keeps what they write now. `attachments`: files of the message
+   * instead of the composer's (editing an image of the chat), which the
+   * composer keeps.
+   */
+  const submitMessage = async (rawMessage: string, undoOperationId?: string, fromQueue = false, attachments?: StoredChatAttachment[]) => {
     const trimmedMessage = rawMessage.trim()
+    const ownAttachments = attachments !== undefined
+    const messageAttachments = attachments ?? composerAttachments
     // Files alone are a message too; the backend decides what they ask for.
-    if ((!trimmedMessage && (fromQueue || selectedImageAttachments.length === 0)) || isSubmitting || !library) {
+    if ((!trimmedMessage && (fromQueue || messageAttachments.length === 0)) || isSubmitting || !library) {
       return
     }
 
     const submitMeasurement = startPerformanceMeasurement('chat.submit_message', {
       chatFilePath: selectedChatFilePath ?? undefined,
       contextFileCount: effectiveSelectedContextPaths.length,
-      hasImage: selectedImageAttachments.length > 0,
+      hasImage: messageAttachments.length > 0,
       libraryId: library.id,
       messageLength: trimmedMessage.length,
     })
@@ -217,9 +224,9 @@ export function useChatSubmitMessage(
     const userMessage = {
       role: 'user',
       content: trimmedMessage,
-      ...(selectedImageAttachments.length > 0 ? { attachments: selectedImageAttachments } : {}),
+      ...(messageAttachments.length > 0 ? { attachments: messageAttachments } : {}),
     } satisfies StoredChatMessage
-    const previousImageAttachments = selectedImageAttachments
+    const previousImageAttachments = composerAttachments
     const previousLibraryFilePaths = selectedLibraryFilePaths
     const previousLibraryFileOptions = selectedLibraryFileOptions
     const previousFileContextMode = selectedFileContextMode
@@ -236,12 +243,12 @@ export function useChatSubmitMessage(
     setIsAttachmentMenuOpen(false)
     setStreamingThinking('')
     setStreamingAssistantMessage('')
-    setSelectedImageAttachments([])
+    if (!ownAttachments) setSelectedImageAttachments([])
     setActiveChatDocument({ ...targetChatDocument, messages: optimisticMessages })
 
     const aiReplyMeasurement = startPerformanceMeasurement('chat.ai_reply', {
       contextFileCount: effectiveSelectedContextPaths.length,
-      hasImage: selectedImageAttachments.length > 0,
+      hasImage: messageAttachments.length > 0,
       libraryId: library.id,
       messageLength: trimmedMessage.length,
     })
@@ -256,7 +263,7 @@ export function useChatSubmitMessage(
         scope: effectiveAgentScope,
         message: trimmedMessage,
         context: transientContextContent,
-        attachments: selectedImageAttachments,
+        attachments: messageAttachments,
         promptName: agentPromptFileName || undefined,
         undoOperationId,
         workspace: workspaceSnapshot,
@@ -384,7 +391,7 @@ export function useChatSubmitMessage(
         else setDraft(previousDraft)
         setActiveChatDocument(previousChatDocument)
       }
-      setSelectedImageAttachments(previousImageAttachments)
+      if (!ownAttachments) setSelectedImageAttachments(previousImageAttachments)
       setSelectedLibraryFilePaths(previousLibraryFilePaths)
       setSelectedLibraryFileOptions(previousLibraryFileOptions)
       setSelectedFileContextMode(previousFileContextMode)

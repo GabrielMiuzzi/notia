@@ -10,6 +10,8 @@ import { useNotiaAction } from '../../context/notiaActions/useNotiaAction'
 import { ChatWorkspaceView } from './views/chat/ChatWorkspaceView'
 import { PerformanceProfiler } from './PerformanceProfiler'
 import { MeetingEphemeralChat } from './views/chat/MeetingEphemeralChat'
+import { AiTaskEphemeralChat } from '../../modules/ai-tasks/components/AiTaskEphemeralChat'
+import { WorkflowEphemeralChat } from '../../modules/workflows/components/WorkflowEphemeralChat'
 import type { ChatFileContextMode } from '../../services/chat/chatAttachmentRuntime'
 import type { ChatAgentScope } from '../../services/chat/chatAgentTypes'
 import type { MarkdownSelectionContext } from '../../types/views/markdownSelection'
@@ -22,6 +24,10 @@ import { shouldSelectMatchingRightPanelChat, type RightPanelChatContextChip } fr
 
 interface NotiaRightPanelProps {
   isMeetingContext: boolean
+  /** Tareas IA: el chat es efímero y habla de la tarea y la parte del flujo elegidas. */
+  isAiTasksContext: boolean
+  /** Workflows: «Pedirle a la IA» sobre el workflow abierto, efímero. */
+  isWorkflowsContext: boolean
   agentCorpusPaths: string[]
   agentScope: ChatAgentScope | null
   previousChats: { id: string; filePath: string; title: string }[]
@@ -48,6 +54,8 @@ function selectActiveMarkdownSource(state: RootState): string | null {
 
 function NotiaRightPanelComponent({
   isMeetingContext,
+  isAiTasksContext,
+  isWorkflowsContext,
   agentCorpusPaths,
   agentScope,
   previousChats,
@@ -178,6 +186,18 @@ function NotiaRightPanelComponent({
               aiPreferences={aiPreferences}
               library={activeLibrary}
               onLibraryChanged={handleChatWorkspaceTreeChanged}
+            />
+          ) : isAiTasksContext ? (
+            <AiTaskEphemeralChat
+              aiPreferences={aiPreferences}
+              library={activeLibrary}
+              onClose={handleToggleRightPanel}
+            />
+          ) : isWorkflowsContext ? (
+            <WorkflowEphemeralChat
+              aiPreferences={aiPreferences}
+              library={activeLibrary}
+              onClose={handleToggleRightPanel}
             />
           ) : (
             <PerformanceProfiler id="chat-right-panel">

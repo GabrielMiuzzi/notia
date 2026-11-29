@@ -86,6 +86,25 @@ fn provider_health(_app: &AppHandle, settings: &AiSettings) -> Result<AiHealthDt
     Ok(AiHealthDto { ok: result.ok, message: result.message, default_model: result.default_model })
 }
 
+/// The reason the Android AI bridge gave for a failed call (`{ ok: false,
+/// error }`), logged with the server it called and whether a key went with
+/// it, never the key: the person sees it as the friendly message.
+#[cfg(target_os = "android")]
+fn android_bridge_failure(raw: &Value, settings: &AiSettings, call: &str) -> Option<String> {
+    if raw.get("ok").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let reason = raw.get("error").and_then(Value::as_str).unwrap_or("Fallo en el bridge AI Android.").to_string();
+    let server = reqwest::Url::parse(settings.ollama_url.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "url-invalida".to_string());
+    let key = if settings.api_key.trim().is_empty() { "sin-clave" } else { "con-clave" };
+    let shown = crate::backend_ollama::map_service_error(reason.clone()).message;
+    log::warn!("[notia:ai] android {call} failed server={server} key={key} reason={shown:?}");
+    Some(shown)
+}
+
 #[cfg(target_os = "android")]
 fn provider_health(app: &AppHandle, settings: &AiSettings) -> Result<AiHealthDto, String> {
     let raw = crate::mobile_ai_bridge::call_android_ai_plugin(
@@ -93,6 +112,9 @@ fn provider_health(app: &AppHandle, settings: &AiSettings) -> Result<AiHealthDto
         "healthCheck",
         serde_json::json!({ "ollamaUrl": settings.ollama_url, "apiKey": settings.api_key }),
     )?;
+    if let Some(message) = android_bridge_failure(&raw, settings, "healthCheck") {
+        return Ok(AiHealthDto { ok: false, message, default_model: None });
+    }
     let ok = raw.get("ok").and_then(Value::as_bool).unwrap_or(false);
     Ok(AiHealthDto {
         ok,
@@ -118,6 +140,10 @@ fn provider_model_names(app: &AppHandle, settings: &AiSettings) -> Result<Vec<St
         "listModels",
         serde_json::json!({ "ollamaUrl": settings.ollama_url, "apiKey": settings.api_key }),
     )?;
+    // A failed listing is an error, not an empty list of models.
+    if let Some(message) = android_bridge_failure(&raw, settings, "listModels") {
+        return Err(message);
+    }
     Ok(raw
         .get("models")
         .and_then(Value::as_array)
@@ -282,9 +308,29 @@ fn task_messages(system: &str, user: &str, images: Vec<String>) -> Vec<AiChatMes
     vec![message("system", system, Vec::new()), message("user", user, images)]
 }
 
+/// The window's settings, completed from the active library's configuration
+/// when the window left the key or the model empty.
+fn with_library_settings(app: &AppHandle, settings: &AiSettings) -> AiSettings {
+    if settings.is_complete() {
+        return settings.clone();
+    }
+    let ia = crate::library_catalog::selected_library_id(app)
+        .and_then(|library_id| crate::library_config::read_library_config(app, &library_id).ok().flatten())
+        .and_then(|config| config.get("ia").cloned());
+    match ia {
+        Some(ia) => settings.completed_from_library(&ia),
+        None => settings.clone(),
+    }
+}
+
 /// One answer from the provider, without tools and without thinking.
 pub(crate) fn complete(app: &AppHandle, settings: &AiSettings, system: &str, user: &str, images: Vec<String>) -> Result<String, BackendError> {
-    let model = resolve_model(app, settings)?;
+    let settings = &with_library_settings(app, settings);
+    // A task with images (a handwritten formula, a photo) goes to the image model.
+    let model = match settings.image_model.as_str() {
+        image if !images.is_empty() && !image.is_empty() => image.to_string(),
+        _ => resolve_model(app, settings)?,
+    };
     let options = ai_settings::task_options(
         system.chars().count() + user.chars().count(),
         images.len(),
@@ -314,6 +360,7 @@ pub(crate) fn stream_complete(
     control: &RequestControl,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String, BackendError> {
+    let settings = &with_library_settings(app, settings);
     let model = resolve_model(app, settings)?;
     let mut text = String::new();
     let answer = crate::backend_ollama::platform_ollama_transport(app).stream_chat(
@@ -345,20 +392,20 @@ pub(crate) fn task_control() -> RequestControl {
 }
 
 pub(crate) async fn ai_check_health(app: AppHandle, payload: AiSettingsPayload) -> Result<AiHealthDto, BackendError> {
-    crate::host::async_runtime::spawn_blocking(move || check_health(&app, &payload.settings.normalize(), payload.fresh))
+    crate::host::async_runtime::spawn_blocking(move || check_health(&app, &with_library_settings(&app, &payload.settings.normalize()), payload.fresh))
         .await
         .map_err(|_| blocking_error())
 }
 
 pub(crate) async fn ai_list_models(app: AppHandle, payload: AiSettingsPayload) -> Result<Vec<AiModelOptionDto>, BackendError> {
-    crate::host::async_runtime::spawn_blocking(move || list_models(&app, &payload.settings.normalize()))
+    crate::host::async_runtime::spawn_blocking(move || list_models(&app, &with_library_settings(&app, &payload.settings.normalize())))
         .await
         .map_err(|_| blocking_error())?
 }
 
 /// Model a chat uses with these preferences.
 pub(crate) async fn ai_resolve_model(app: AppHandle, payload: AiSettingsPayload) -> Result<String, BackendError> {
-    crate::host::async_runtime::spawn_blocking(move || resolve_model(&app, &payload.settings.normalize()))
+    crate::host::async_runtime::spawn_blocking(move || resolve_model(&app, &with_library_settings(&app, &payload.settings.normalize())))
         .await
         .map_err(|_| blocking_error())?
 }

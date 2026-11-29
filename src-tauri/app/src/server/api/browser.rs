@@ -182,7 +182,7 @@ mod tests {
         let tls = crate::server::tls::server_config(&root.join("tls")).expect("certificate");
         let listener = std::net::TcpListener::bind("127.0.0.1:52499").expect("port 52499");
         let server = Arc::new(ApiServer::new(app, Arc::new(EventHub::default()), None, ServerKind::Host, None, None));
-        let stop = Arc::clone(&server.stop);
+        let stop = server.stop.clone();
         let serving = std::thread::spawn(move || super::super::run(listener, server, tls));
         println!("probe host ready on https://127.0.0.1:52499");
         let flag = std::env::var("NOTIA_BROWSER_PROBE_STOP").map(std::path::PathBuf::from).ok();
@@ -190,7 +190,7 @@ mod tests {
         while started.elapsed() < std::time::Duration::from_secs(600) && !flag.as_ref().is_some_and(|flag| flag.exists()) {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        stop.stop();
         let _ = serving.join();
         let _ = std::fs::remove_dir_all(root);
     }

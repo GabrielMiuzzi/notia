@@ -175,7 +175,7 @@ fn location(app: &AppHandle, library_id: &str) -> HealthResult<Location> {
     }
 }
 
-fn open(app: &AppHandle, context: &HealthContext, location: &Location) -> HealthResult<Connection> {
+fn open(app: &AppHandle, context: &HealthContext, location: &Location) -> HealthResult<crate::database::LibraryConnection> {
     if context.owner().is_empty() {
         return Err(HealthCommandError::new(HealthCommandErrorCode::Validation, "El usuario de la biblioteca es obligatorio para Salud."));
     }
@@ -370,8 +370,8 @@ fn read<T>(app: &AppHandle, context: &HealthContext, work: impl FnOnce(&HealthDa
     work(&load(&connection, context.owner())?)
 }
 
-/// Aplica un cambio en una transacción y lo guarda (en Android, de vuelta
-/// por SAF). `prepare` decide el cambio con los datos recién leídos.
+/// Aplica un cambio en una transacción y lo guarda. `prepare` decide el
+/// cambio con los datos recién leídos.
 fn write(app: &AppHandle, context: &HealthContext, prepare: impl FnOnce(&HealthData) -> HealthResult<Change>) -> HealthResult<Change> {
     let location = location(app, &context.library_id)?;
     let mut connection = open(app, context, &location)?;
@@ -380,8 +380,6 @@ fn write(app: &AppHandle, context: &HealthContext, prepare: impl FnOnce(&HealthD
     let change = prepare(&data)?;
     apply_ops(&transaction, context.owner(), &change.ops)?;
     transaction.commit()?;
-    drop(connection);
-    crate::database::sync_user_data_connection(app, location.android_directory_uri.as_deref()).map_err(HealthCommandError::storage)?;
     let _ = app.emit(HEALTH_CHANGED_EVENT, context.library_id.as_str());
     Ok(change)
 }

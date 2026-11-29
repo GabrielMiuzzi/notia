@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Bot, Check, Circle, Copy, Files, LoaderCircle, OctagonX, Sparkles, SquareTerminal, User2 } from 'lucide-react'
+import { Bot, Check, Circle, Copy, Files, LoaderCircle, OctagonX, Sparkles, SquareTerminal, User2, WandSparkles } from 'lucide-react'
+import { NotiaButton } from '../../../common/NotiaButton'
 import { ChatMarkdownMessage } from './ChatMarkdownMessage'
 import type { StoredChatAttachment, StoredChatMessage } from '../../../../services/chat/chatDocumentStorage'
 import type { TaskExecutionStep } from '../../../../services/chat/chatAgentTypes'
@@ -55,6 +56,8 @@ interface ChatThreadProps {
   onSelectAgentClarificationOption?: (choice: string) => void
   threadRef: React.RefObject<HTMLDivElement | null>
   onOpenAiSettings?: () => void
+  /** Opens the edit of an image of the chat; without it, images have no «Editar». */
+  onEditImage?: (image: StoredChatAttachment) => void
 }
 
 export interface AiOperationHistoryDiff {
@@ -213,6 +216,7 @@ function ChatThreadComponent({
   onSelectAgentClarificationOption,
   threadRef,
   onOpenAiSettings,
+  onEditImage,
 }: ChatThreadProps) {
   const hasMessages = messages.length > 0
   // Finance, routine and mail previews are applied whole; only note edits choose hunks.
@@ -320,7 +324,7 @@ function ChatThreadComponent({
             return (
             <article
               key={`${message.role}-${index}-${message.content.length}`}
-              className={`notia-chat-message notia-chat-message--${message.role}`}
+              className={`notia-chat-message notia-chat-message--${message.role} notia-chat-message--history`}
             >
               {message.role === 'assistant'
                 ? <AssistantAvatar agent={agent} />
@@ -343,6 +347,19 @@ function ChatThreadComponent({
                           <img src={`data:${attachment.mimeType};base64,${attachment.base64}`} alt={attachment.name} loading="lazy" />
                         </a>
                         <figcaption>{attachment.name}</figcaption>
+                        {onEditImage ? (
+                          <NotiaButton
+                            variant="secondary"
+                            size="sm"
+                            className="notia-chat-message-image-edit"
+                            aria-label={`Editar ${attachment.name}`}
+                            disabled={isSubmitting}
+                            onClick={() => onEditImage(attachment)}
+                          >
+                            <WandSparkles size={14} aria-hidden="true" />
+                            Editar
+                          </NotiaButton>
+                        ) : null}
                       </figure>
                     ))}
                   </div>

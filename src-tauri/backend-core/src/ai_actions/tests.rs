@@ -47,6 +47,7 @@ fn action(id: &str, kind: AiActionKind, schedule: AiSchedule) -> AiAction {
         created_at_ms: at("2026-09-27", "00:00"),
         updated_at_ms: at("2026-09-27", "00:00"),
         builtin: None,
+        workflow: None,
     }
 }
 
@@ -353,7 +354,9 @@ fn the_prompts_explain_the_run_and_silence_never_mutes_a_reminder() {
         when: "Cada 3 h · 09 a 21 h".into(),
         test: true,
         recent_messages: vec!["El que madruga…".into()],
+        previous_run: Some("hoy 14:00".into()),
     });
+    assert!(guidance.contains("terminó hoy 14:00") && guidance.contains("cambió desde entonces"));
     assert!(guidance.contains("- El que madruga…") && guidance.contains("Pendiente de antes"));
     assert!(guidance.contains("«Registrar gastos»") && guidance.contains("[SIN_MENSAJE]") && guidance.contains("add_agent_thought"));
     assert!(guidance.contains("prueba"));
@@ -365,12 +368,46 @@ fn the_prompts_explain_the_run_and_silence_never_mutes_a_reminder() {
         when: "Mañana · 10:00".into(),
         test: false,
         recent_messages: Vec::new(),
+        previous_run: None,
     });
-    assert!(!reminder.contains("últimas ejecuciones"));
+    assert!(!reminder.contains("últimas ejecuciones") && !reminder.contains("ejecución anterior"));
     assert!(!reminder.contains("create_ai_task"));
     assert!(prompts::is_silent(AiActionKind::Recurring, "[SIN_MENSAJE]"));
     assert!(!prompts::is_silent(AiActionKind::Reminder, "[SIN_MENSAJE]"));
     assert_eq!(prompts::outgoing_message(" Hecho ", true), "[Prueba] Hecho");
     assert!(prompts::action_request("Gastos", " Cargá ", "2026-09-28 13:42", false).ends_with("«Gastos»]\nCargá"));
     assert!(prompts::sent_thought(&"n".repeat(200), &"m".repeat(2_000)).chars().count() <= crate::agent_workspace::MAX_THOUGHT_CHARS);
+}
+
+#[test]
+fn an_action_may_run_a_workflow_with_or_without_a_prompt() {
+    use crate::workflows::PortSpec;
+    let mut action = input(AiActionKind::OneShot);
+    action.date = Some("2026-09-28".into());
+    action.time = Some("17:00".into());
+    action.prompt = String::new();
+    assert_eq!(fields(validate_input(&action, &zone(), now(), InputOrigin::default())), ["prompt"], "without a workflow the prompt is required");
+    action.workflow = Some(AiActionWorkflow { name: "gastos_del_mes".into(), inputs: serde_json::json!({ "path": "a.csv", "nada": null }).as_object().cloned().expect("inputs") });
+    let valid = validate_input(&action, &zone(), now(), InputOrigin::default()).expect("a workflow without a prompt");
+    assert_eq!(valid.workflow.as_ref().map(|workflow| workflow.inputs.len()), Some(1), "null inputs go");
+    // A reminder never runs one, and the name must be a workflow's.
+    let mut reminder = action.clone();
+    reminder.kind = Some(AiActionKind::Reminder);
+    assert!(fields(validate_input(&reminder, &zone(), now(), InputOrigin::default())).contains(&"workflow".to_string()));
+    let mut bad = action.clone();
+    bad.workflow = Some(AiActionWorkflow { name: "Mal Nombre".into(), inputs: Default::default() });
+    assert_eq!(fields(validate_input(&bad, &zone(), now(), InputOrigin::default())), ["workflow"]);
+    // Its inputs are checked against the workflow's.
+    let workflow = valid.workflow.clone().expect("workflow");
+    let port = |name: &str, kind, required| PortSpec { name: name.into(), kind, required, description: String::new() };
+    use crate::agent_scripts::ParameterKind::{Integer, String as Text};
+    assert!(check_workflow(&workflow, Some((&[port("path", Text, true)], true))).is_empty());
+    let errors = check_workflow(&workflow, Some((&[port("path", Integer, true), port("cuenta", Text, true)], false)));
+    assert_eq!(errors.iter().map(|error| error.field.as_str()).collect::<Vec<_>>(), ["workflow", "workflowInputs.path", "workflowInputs.cuenta"]);
+    assert_eq!(check_workflow(&workflow, None)[0].field, "workflow");
+    // The tools set and clear it.
+    let set = tools::input_from_arguments(&serde_json::json!({ "workflow": "otro", "workflowInputs": { "x": 1 } }), action.clone()).expect("set");
+    assert_eq!(set.workflow, Some(AiActionWorkflow { name: "otro".into(), inputs: serde_json::json!({ "x": 1 }).as_object().cloned().expect("inputs") }));
+    assert!(tools::input_from_arguments(&serde_json::json!({ "workflow": null }), set).expect("clear").workflow.is_none());
+    assert!(tools::create_summary(&valid, ZONE, true, now()).contains("Workflow: gastos_del_mes con {\"path\":\"a.csv\"}"));
 }

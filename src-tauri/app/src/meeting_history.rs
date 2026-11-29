@@ -86,7 +86,7 @@ pub(crate) async fn meeting_history(app: AppHandle, payload: MeetingHistoryPaylo
 pub(crate) async fn meeting_open_saved(app: AppHandle, payload: MeetingSavedPayload) -> Result<(), BackendError> {
     crate::host::async_runtime::spawn_blocking(move || {
         let archive = read_archive(&app, &payload.library_id, &payload.meeting_id)?;
-        crate::meeting::open_saved(&app, archive)
+        crate::meeting::open_saved(&app, &payload.library_id, archive)
     })
     .await
     .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo abrir la reunión.", true))?

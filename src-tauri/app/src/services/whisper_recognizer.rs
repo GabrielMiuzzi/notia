@@ -83,7 +83,7 @@ const FINAL_BLOCK_MAX_GAP_SAMPLES: usize = SAMPLE_RATE * 3;
 /// first and last words are whole.
 const FINAL_BLOCK_MARGIN_SAMPLES: usize = SAMPLE_RATE / 5;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WhisperAsrConfig {
     pub model: PathBuf,
     pub vad: PathBuf,

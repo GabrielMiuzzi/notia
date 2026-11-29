@@ -11,6 +11,7 @@ import {
   type AppAuthStatus,
 } from '../../../services/auth/appAuthRuntime'
 import { LoginScreen } from './LoginScreen'
+import { takeBootstrapPart, takeBootstrapSnapshot } from '../../../services/runtime/windowBootstrap'
 
 /**
  * Shows the Owner's sign-in window while the selected library is locked
@@ -23,12 +24,18 @@ export function AppAuthGate({ children }: { children: ReactNode }) {
   const catalogLoaded = useAppSelector((state) => state.library.catalogLoaded)
   const selectedLibraryId = useAppSelector(selectSelectedLibraryId)
   const theme = useAppSelector(selectTheme)
-  const [status, setStatus] = useState<AppAuthStatus | null>(null)
+  // A library without a password opens with what the last start saw; the
+  // backend's answer replaces it (the snapshot keeps only that case).
+  const [status, setStatus] = useState<AppAuthStatus | null>(() => takeBootstrapSnapshot<AppAuthStatus>('auth'))
   const [checkError, setCheckError] = useState<string | null>(null)
 
   const check = useCallback(async (libraryId: string | null) => {
     try {
-      setStatus(await fetchAppAuthStatus(libraryId))
+      // The first check may come with the bootstrap answer, for the
+      // selected library; any other library is asked as usual.
+      const first = await takeBootstrapPart<AppAuthStatus>('auth')
+      const usable = first && (libraryId === null || first.libraryId === libraryId)
+      setStatus(usable ? first : await fetchAppAuthStatus(libraryId))
       setCheckError(null)
     } catch (error) {
       // The backend's reason, so the person (and support) can act on it.

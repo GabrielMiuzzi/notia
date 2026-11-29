@@ -37,6 +37,12 @@ pub enum TurnMode {
     Meeting,
     /// A person of a published Task Manager asks through the host.
     Published,
+    /// The side chat of «Tareas IA», about the task on screen and the part
+    /// of its workflow the person tapped; nothing is saved or remembered.
+    AiTask,
+    /// «Pedirle a la IA» in the workflow editor: about the workflow on
+    /// screen; nothing is saved or remembered.
+    Workflow,
 }
 
 /// Context files the chat composer has selected.
@@ -268,6 +274,10 @@ pub fn turn_prompt(mode: TurnMode, message: &str, context: Option<&str>) -> Stri
             message,
         ]
         .join("\n"),
+        TurnMode::AiTask | TurnMode::Workflow => match context {
+            Some(context) => format!("{context}\n\nMENSAJE DE LA PERSONA:\n{message}"),
+            None => message.to_string(),
+        },
         TurnMode::Chat | TurnMode::Published => match context {
             Some(context) => format!(
                 "{message}\n\nContexto auxiliar de la sala o vista activa (solo consulta; no sos participante de esa sala):\n{context}"
@@ -363,6 +373,7 @@ pub fn turn_route(mode: TurnMode, scope_label: &str, view: Option<&str>) -> (Bac
     match mode {
         TurnMode::Meeting => (BackendChannel::Meeting, BackendScope::Library, PersistencePolicy::EphemeralNoMemory),
         TurnMode::Published => (BackendChannel::Published, BackendScope::TaskManager, PersistencePolicy::PublishedNoMemory),
+        TurnMode::AiTask | TurnMode::Workflow => (BackendChannel::App, BackendScope::Library, PersistencePolicy::EphemeralNoMemory),
         TurnMode::Chat => {
             let scope = scope_of(scope_label);
             // A library chat opened over Meeting talks on the Meeting channel.

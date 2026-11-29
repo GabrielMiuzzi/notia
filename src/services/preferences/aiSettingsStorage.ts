@@ -20,6 +20,12 @@ export interface AiPreferences {
   ollamaUrl: string
   apiKey: string
   selectedModel: string
+  /** Model of the calls with images; empty uses `selectedModel`. */
+  imageModel?: string
+  /** Model of the routing call of each turn; empty uses `selectedModel`. */
+  routingModel?: string
+  /** Operations that run without asking for confirmation; Rust keeps only real ones. */
+  skipConfirmation?: string[]
   thinkingEnabled: boolean
   thinkingLevel: AiThinkingLevel
   progressMode?: AiProgressMode
@@ -34,6 +40,9 @@ const DEFAULT_AI_PREFERENCES: AiPreferences = {
   ollamaUrl: DEFAULT_OLLAMA_API_URL,
   apiKey: '',
   selectedModel: '',
+  imageModel: '',
+  routingModel: '',
+  skipConfirmation: [],
   thinkingEnabled: true,
   thinkingLevel: 'medium',
   progressMode: 'minimal',
@@ -64,6 +73,24 @@ export function saveAiPreferences(value: AiPreferences): void {
     sessionApiKeyListeners.forEach((listener) => listener())
   }
   window.localStorage.setItem(AI_SETTINGS_STORAGE_KEY, JSON.stringify({ ...value, apiKey: '' }))
+}
+
+/*
+ * An empty credential sent with the library configuration does not erase
+ * the stored one (Rust keeps it). The settings ask for it explicitly when
+ * the person empties the field; the next configuration write carries it.
+ */
+let aiApiKeyClearRequested = false
+
+export function requestAiApiKeyClear(): void {
+  aiApiKeyClearRequested = true
+}
+
+/** Whether the next write erases the credential; asking resets it. */
+export function takeAiApiKeyClear(): boolean {
+  const requested = aiApiKeyClearRequested
+  aiApiKeyClearRequested = false
+  return requested
 }
 
 export function getSessionAiApiKey(): string {

@@ -77,6 +77,29 @@ struct AudioMonitor {
     _capture: crate::services::speech_audio::PlatformAudioCapture,
 }
 
+/// Lets go of the recognizer kept in memory for the next dictation, unless a
+/// recording uses it. The next dictation or Meeting loads it again.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+pub(crate) fn release_idle_model(app: &AppHandle) -> bool {
+    let state = app.state::<SpeechRuntimeState>();
+    let Ok(_preparing) = state.preparation.try_lock() else {
+        return false;
+    };
+    if state.active_session.lock().map_or(true, |slot| slot.is_some()) {
+        return false;
+    }
+    let released = state.preloaded_recognizer.lock().ok().and_then(|mut cache| cache.take()).is_some();
+    if released {
+        log::info!("[notia:speech] the idle recognizer was released to free memory");
+    }
+    released
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
+pub(crate) fn release_idle_model(_app: &AppHandle) -> bool {
+    false
+}
+
 #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub(crate) fn recognizer_cache(state: &SpeechRuntimeState) -> PreloadedRecognizer {
     Arc::clone(&state.preloaded_recognizer)
@@ -178,6 +201,14 @@ pub(crate) fn init_preload() -> crate::host::plugin::TauriPlugin<crate::host::Wr
 
 #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn preload_at_startup(app: AppHandle) {
+    // On a phone the model loads when dictation or Meeting opens (the
+    // interface prepares it then): at startup it would compete with the
+    // library for memory, storage and CPU, and the first time it copies and
+    // verifies the models extracted from the APK.
+    if cfg!(target_os = "android") {
+        log::info!("[notia:speech] startup preload deferred until dictation or Meeting opens");
+        return;
+    }
     let selection = SavedAsrSelection::read(&app);
     if !selection.enabled {
         log::info!("[notia:speech] startup preload skipped: speech recognition disabled");
@@ -186,6 +217,7 @@ fn preload_at_startup(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("notia-speech-preload".to_string())
         .spawn(move || {
+            crate::host::threads::lower_priority();
             let started_at = Instant::now();
             match prepare_recognizer(&app, &selection.language) {
                 Ok(()) => log::info!(
@@ -1106,7 +1138,7 @@ fn handle_worker_event(
                     .runtime_path
                     .ok_or_else(|| "No se encontró el runtime de diarización.".to_string())
                     .and_then(|runtime_path| {
-                        diarize_recorded_audio(
+                        diarize(
                             app,
                             session_id,
                             runtime_path,
@@ -1146,6 +1178,19 @@ fn handle_worker_event(
             );
             set_finalizing_session(&app.state::<SpeechRuntimeState>(), None);
             set_runtime_phase(app, SpeechPhase::Idle);
+            // A phone has no final pass: a copy leaves the meeting's audio in
+            // the library for the computer that runs the services.
+            #[cfg(target_os = "android")]
+            if meeting && !target.file {
+                crate::meeting_second_pass::queue_recording(
+                    app,
+                    session_id,
+                    audio.path(),
+                    &diarization.asr.language,
+                    diarization.expected_speakers,
+                    audio.duration_ms(),
+                );
+            }
         }
         SpeechWorkerEvent::Error(message) => {
             release_ended_session(app, session_id);
@@ -1166,6 +1211,67 @@ fn emit_finalizing(app: &AppHandle, session_id: &str, stage: &'static str, progr
             stage: Some(stage),
         },
     );
+}
+
+/// [`diarize_recorded_audio`], on Windows and Linux in a process of its own
+/// (`isolated`): the GPU, large-v3 and the speaker models load there, so a
+/// native failure ends that process and not the app (the recording keeps
+/// its live text), and their memory goes back when it ends. A worker that
+/// cannot start falls back to this process.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+fn diarize(
+    app: &AppHandle,
+    session_id: &str,
+    runtime_path: &std::path::Path,
+    model: &crate::services::speech_model_repository::ResolvedDiarizationModel,
+    expected_speakers: Option<u32>,
+    asr: &WhisperAsrConfig,
+    audio: &crate::services::speech_worker::RecordedAudio,
+    lines: &[ConfirmedLine],
+) -> Result<DiarizedTranscriptDto, String> {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    match isolated::diarize_in_worker(app, session_id, runtime_path, model, expected_speakers, asr, audio, lines) {
+        Ok(result) => return result,
+        Err(reason) => log::warn!("[notia:speech] the speech worker did not start ({reason}); separating speakers here"),
+    }
+    // A recording that arrives without its live lines (a phone's meeting)
+    // is recognized first: the final pass works over those lines.
+    let recognized;
+    let lines = if lines.is_empty() {
+        recognized = live_lines(app, asr, audio)?;
+        recognized.as_slice()
+    } else {
+        lines
+    };
+    diarize_recorded_audio(app, session_id, runtime_path, model, expected_speakers, asr, audio, lines)
+}
+
+/// The lines the live recognizer gives for a whole recording, with their
+/// samples, as a session would have confirmed them.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+fn live_lines(app: &AppHandle, asr: &WhisperAsrConfig, audio: &crate::services::speech_worker::RecordedAudio) -> Result<Vec<ConfirmedLine>, String> {
+    use crate::services::speech_worker::StreamingRecognizer;
+    /// About five minutes of audio in memory at a time.
+    const PART_SAMPLES: usize = 16_000 * 300;
+    let whisper_runtime = crate::services::whisper_runtime::runtime_path(app)?;
+    let sherpa_runtime = crate::services::sherpa_runtime::resolve_platform_runtime_path(app)?;
+    let mut recognizer = WhisperVadRecognizer::load(&whisper_runtime, &sherpa_runtime, asr)?;
+    recognizer.enable_live_partials();
+    let mut confirmed = ConfirmedSpeech::default();
+    let ends: Vec<usize> = (1..).map(|part| part * PART_SAMPLES).take_while(|end| *end < audio.sample_count()).collect();
+    audio.for_each_window(&ends, |_, samples| {
+        for batch in samples.chunks(3_200) {
+            let update = recognizer.accept_waveform(batch)?;
+            if update.endpoint_detected {
+                confirmed.confirm(&update.text, update.span);
+            }
+        }
+        Ok(())
+    })?;
+    let update = recognizer.finish()?;
+    confirmed.confirm(&update.text, update.span);
+    Ok(confirmed.lines)
 }
 
 /// Separates the speakers of the recording window by window. On a GPU the
@@ -1302,6 +1408,27 @@ fn diarize_recorded_audio(
         return Err("La diarización no produjo segmentos de voz.".to_string());
     }
     Ok(transcript)
+}
+
+/// The final pass over a meeting audio kept in the library, recorded on a
+/// device without it (Android): speakers separated and every window
+/// transcribed again with large-v3 (`meeting_second_pass`). Fails on a
+/// computer without the final pass.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) fn second_pass_transcript(
+    app: &AppHandle,
+    id: &str,
+    audio: &crate::services::speech_worker::RecordedAudio,
+    language: &str,
+    expected_speakers: Option<u32>,
+) -> Result<DiarizedTranscriptDto, String> {
+    if crate::services::speech_model_repository::resolve_final_pass_model(app).is_none() {
+        return Err("Esta computadora no tiene el modelo de la segunda pasada.".to_string());
+    }
+    let asr = crate::services::speech_model_repository::resolve_asr_model(app, language)?;
+    let model = crate::services::speech_model_repository::resolve_diarization_model(app, language)?;
+    let runtime = crate::services::sherpa_runtime::resolve_platform_runtime_path(app)?;
+    diarize(app, id, &runtime, &model, expected_speakers, &asr, audio, &[])
 }
 
 /// The final pass: Whisper large-v3 on a GPU. `None` on a CPU or without the
@@ -2659,6 +2786,239 @@ mod tests {
                 eprintln!("{stem} {label}: {} segments in {:.1} s", chunk.segments.len(), started.elapsed().as_secs_f32());
             }
             eprintln!("{stem}: {} live lines, {} speakers", lines.len(), diarization.speaker_count);
+        }
+    }
+}
+
+
+/// The speaker separation and final pass in a worker process:
+/// `notia --worker diarize --job <file>`.
+///
+/// - The parent writes the job (`DiarizeJob`: the recording's WAV, its live
+///   lines, and the models it already verified, so the worker never hashes
+///   them again) and reads the worker's standard output, one line each:
+///   `event <json>` (the progress events, which it delivers to the window
+///   as its own), `result <json>` (the transcript) or `error <text>`.
+/// - Skipping the speaker separation ends the worker.
+/// - A worker that ends without a result is a failure of that meeting's
+///   separation: the caller keeps the live text.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) mod isolated {
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DiarizeJob {
+        session_id: String,
+        audio: PathBuf,
+        runtime: PathBuf,
+        model: crate::services::speech_model_repository::ResolvedDiarizationModel,
+        expected_speakers: Option<u32>,
+        asr: WhisperAsrConfig,
+        final_pass: Option<PathBuf>,
+        lines: Vec<(u64, u64, String)>,
+        data_dir: Option<PathBuf>,
+        resource_dir: Option<PathBuf>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TranscriptWire {
+        text: String,
+        segments: Vec<crate::dto::speech::SpeechTranscriptSegmentDto>,
+        speaker_count: u32,
+    }
+
+    /// Runs the job in a worker process. `Err`: the worker could not start
+    /// (the caller runs it here); `Ok(result)`: what the worker gave.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn diarize_in_worker(
+        app: &AppHandle,
+        session_id: &str,
+        runtime_path: &Path,
+        model: &crate::services::speech_model_repository::ResolvedDiarizationModel,
+        expected_speakers: Option<u32>,
+        asr: &WhisperAsrConfig,
+        audio: &crate::services::speech_worker::RecordedAudio,
+        lines: &[ConfirmedLine],
+    ) -> Result<Result<DiarizedTranscriptDto, String>, String> {
+        // The test binary is not the app: it cannot be a worker.
+        if cfg!(test) || std::env::var_os("NOTIA_SPEECH_IN_PROCESS").is_some() {
+            return Err("NOTIA_SPEECH_IN_PROCESS".to_string());
+        }
+        let job = DiarizeJob {
+            session_id: session_id.to_string(),
+            audio: audio.path().to_path_buf(),
+            runtime: runtime_path.to_path_buf(),
+            model: crate::services::speech_model_repository::ResolvedDiarizationModel {
+                segmentation: model.segmentation.clone(),
+                embedding: model.embedding.clone(),
+                num_threads: model.num_threads,
+                clustering_threshold: model.clustering_threshold,
+            },
+            expected_speakers,
+            asr: asr.clone(),
+            final_pass: crate::services::speech_model_repository::resolve_final_pass_model(app),
+            lines: lines.iter().map(|line| (line.span.start, line.span.end, line.text.clone())).collect(),
+            data_dir: app.path().app_data_dir().ok(),
+            resource_dir: app.path().resource_dir().ok(),
+        };
+        let job_file = std::env::temp_dir().join(format!("notia-diarize-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&job_file, serde_json::to_vec(&job).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut command = std::process::Command::new(executable);
+        command
+            .args(["--worker", "diarize", "--job"])
+            .arg(&job_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_file(&job_file);
+                return Err(error.to_string());
+            }
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = std::fs::remove_file(&job_file);
+            return Err("sin salida".to_string());
+        };
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let reader = std::thread::Builder::new().name("notia-speech-worker-out".into()).spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        if reader.is_err() {
+            let _ = child.kill();
+            let _ = std::fs::remove_file(&job_file);
+            return Err("sin lector".to_string());
+        }
+        let mut outcome: Option<Result<DiarizedTranscriptDto, String>> = None;
+        loop {
+            match receiver.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(line) => {
+                    if let Some(event) = line.strip_prefix("event ") {
+                        if let Ok(message) = serde_json::from_str::<serde_json::Value>(event) {
+                            if let Some(name) = message.get("event").and_then(serde_json::Value::as_str) {
+                                let _ = app.emit(name, message.get("payload").cloned().unwrap_or(serde_json::Value::Null));
+                            }
+                        }
+                    } else if let Some(result) = line.strip_prefix("result ") {
+                        outcome = Some(
+                            serde_json::from_str::<TranscriptWire>(result)
+                                .map(|wire| DiarizedTranscriptDto { text: wire.text, segments: wire.segments, speaker_count: wire.speaker_count })
+                                .map_err(|_| "La separación de hablantes devolvió algo inesperado.".to_string()),
+                        );
+                    } else if let Some(error) = line.strip_prefix("error ") {
+                        outcome = Some(Err(error.to_string()));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if diarization_skipped(app, session_id) {
+                        let _ = child.kill();
+                        outcome = Some(Err(DIARIZATION_SKIPPED.to_string()));
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let status = child.wait();
+        let _ = std::fs::remove_file(&job_file);
+        Ok(outcome.unwrap_or_else(|| {
+            log::error!("[notia:speech] the speech worker ended without a result ({status:?})");
+            Err("La separación de hablantes se cerró de forma inesperada.".to_string())
+        }))
+    }
+
+    /// Writes the application's events to standard output for the parent.
+    struct StdoutEvents;
+
+    impl crate::host::EventSink for StdoutEvents {
+        fn emit(&self, event: &str, payload: serde_json::Value) -> Result<(), String> {
+            let line = serde_json::json!({ "event": event, "payload": payload });
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "event {line}").and_then(|()| out.flush()).map_err(|error| error.to_string())
+        }
+    }
+
+    fn say(prefix: &str, text: &str) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{prefix} {text}");
+        let _ = out.flush();
+    }
+
+    /// Whether the command line asks for a speech worker.
+    pub fn requested(args: &[String]) -> bool {
+        args.first().map(String::as_str) == Some("--worker") && args.get(1).map(String::as_str) == Some("diarize")
+    }
+
+    /// The worker process: runs one job and returns its exit code.
+    pub fn run(args: &[String]) -> i32 {
+        crate::host::threads::lower_process_priority();
+        let Some(job_file) = args.iter().position(|argument| argument == "--job").and_then(|index| args.get(index + 1)) else {
+            say("error", "Falta el trabajo.");
+            return 2;
+        };
+        let job: DiarizeJob = match std::fs::read(job_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            Some(job) => job,
+            None => {
+                say("error", "El trabajo no se pudo leer.");
+                return 2;
+            }
+        };
+        if let Some(path) = job.final_pass.clone() {
+            let _ = crate::services::speech_model_repository::FINAL_PASS_OVERRIDE.set(path);
+        }
+        let ports = crate::host::HostPorts { events: Some(std::sync::Arc::new(StdoutEvents)), ..crate::host::HostPorts::default() };
+        let app = crate::host::AppContext::new(crate::host::AppPaths::new(job.data_dir.clone(), job.resource_dir.clone()), ports);
+        app.manage(SpeechRuntimeState::default());
+        let audio = match crate::services::speech_worker::RecordedAudio::open_kept(&job.audio) {
+            Ok(audio) => audio,
+            Err(message) => {
+                say("error", &message);
+                return 1;
+            }
+        };
+        let mut lines: Vec<ConfirmedLine> = job
+            .lines
+            .into_iter()
+            .map(|(start, end, text)| ConfirmedLine { span: crate::services::speech_worker::SampleSpan { start, end }, text })
+            .collect();
+        // A phone's meeting arrives without its live lines.
+        if lines.is_empty() {
+            match live_lines(&app, &job.asr, &audio) {
+                Ok(recognized) => lines = recognized,
+                Err(message) => {
+                    say("error", &message);
+                    return 1;
+                }
+            }
+        }
+        match diarize_recorded_audio(&app, &job.session_id, &job.runtime, &job.model, job.expected_speakers, &job.asr, &audio, &lines) {
+            Ok(transcript) => {
+                say("result", &serde_json::to_string(&transcript).unwrap_or_default());
+                0
+            }
+            Err(message) => {
+                say("error", &message);
+                1
+            }
         }
     }
 }

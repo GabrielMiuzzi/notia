@@ -31,6 +31,8 @@ const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 600;
 pub struct OllamaProviderConfig {
     settings: AiHttpSettings,
     model: String,
+    /// Model of the calls that carry images; empty uses `model`.
+    image_model: String,
     think: Value,
     tool_timeout_secs: u64,
 }
@@ -58,9 +60,23 @@ impl OllamaProviderConfig {
         Ok(Self {
             settings,
             model: model.into(),
+            image_model: String::new(),
             think,
             tool_timeout_secs,
         })
+    }
+
+    /// Sends the calls that carry images to `model` (an empty one keeps the
+    /// general model): the general model may not read them.
+    pub fn with_image_model(mut self, model: impl Into<String>) -> Self {
+        self.image_model = model.into();
+        self
+    }
+
+    /// Model of one call, by whether any of its messages carries images.
+    fn model_for(&self, messages: &[ProviderMessage]) -> &str {
+        let has_images = messages.iter().any(|message| !message.images.is_empty());
+        notia_backend_core::ai_settings::model_for_call(&self.model, &self.image_model, has_images)
     }
 }
 
@@ -422,14 +438,15 @@ impl OllamaTransport for AndroidOllamaTransport {
         let mut payload = Self::tool_chat_payload(settings, model, &messages, &Value::Array(Vec::new()), think, DEFAULT_TOOL_TIMEOUT_SECS);
         payload["options"] = options.clone();
         let response = self.call_tool_chat(payload, control)?;
-        if response
+        // The bridge's reason (an HTTP status, no connection) decides the
+        // message, as in streaming; without it the cause was lost.
+        if let Some(error) = response
             .get("error")
             .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
         {
-            return Err(map_service_error(
-                "Ollama no pudo completar la solicitud.".to_string(),
-            ));
+            return Err(map_service_error(error.to_string()));
         }
         // An empty answer is not a transport failure: the agent decides how
         // to continue, as with streaming.
@@ -534,12 +551,23 @@ impl AndroidOllamaTransport {
         })
     }
 
-    fn call_tool_chat(&self, payload: Value, control: &RequestControl) -> Result<Value, BackendError> {
+    /// A tool round through the bridge. A cancelled or timed-out round
+    /// disconnects its request on the Kotlin side too (`callId`), instead of
+    /// letting it run to the end in the background.
+    fn call_tool_chat(&self, mut payload: Value, control: &RequestControl) -> Result<Value, BackendError> {
+        let call_id = uuid::Uuid::new_v4().to_string();
+        payload["callId"] = Value::String(call_id.clone());
         let app = self.app.clone();
-        run_with_control(
+        let result = run_with_control(
             move || crate::mobile_ai_bridge::call_android_ai_plugin(&app, "toolChat", payload),
             control,
-        )
+        );
+        if let Err(error) = &result {
+            if matches!(error.code, BackendErrorCode::Cancelled | BackendErrorCode::Timeout) {
+                crate::mobile_ai_bridge::cancel_android_raw_chat(&self.app, &call_id);
+            }
+        }
+        result
     }
 
     /// Streams a backend-built `/api/chat` request through the Kotlin bridge
@@ -627,7 +655,7 @@ impl<T: OllamaTransport> AgentProvider for OllamaAgentProvider<T> {
         let messages = translate_messages(&request.messages);
         let answer = self.transport.chat(
             &self.config.settings,
-            &self.config.model,
+            self.config.model_for(&request.messages),
             &messages,
             &self.config.think,
             &Value::Null,
@@ -658,7 +686,7 @@ impl<T: OllamaTransport> AgentProvider for OllamaAgentProvider<T> {
         let messages = translate_messages(&request.messages);
         let answer = self.transport.stream_chat(
             &self.config.settings,
-            &self.config.model,
+            self.config.model_for(&request.messages),
             &messages,
             &self.config.think,
             &Value::Null,
@@ -699,7 +727,7 @@ impl<T: OllamaTransport> AgentProvider for OllamaAgentProvider<T> {
         let tools = translate_tools(&request.tools);
         let response = self.transport.tool_chat(
             &self.config.settings,
-            &self.config.model,
+            self.config.model_for(&request.messages),
             &messages,
             &tools,
             &self.config.think,
@@ -729,7 +757,7 @@ impl<T: OllamaTransport> OllamaAgentProvider<T> {
         let tools = translate_tools(&request.tools);
         let response = self.transport.stream_tool_chat(
             &self.config.settings,
-            &self.config.model,
+            self.config.model_for(&request.messages),
             &messages,
             &tools,
             &self.config.think,
@@ -936,7 +964,7 @@ fn provider_detail(error: &str) -> Option<String> {
     (!detail.is_empty() && !unsafe_detail).then(|| detail.chars().take(160).collect())
 }
 
-fn map_service_error(error: String) -> BackendError {
+pub(crate) fn map_service_error(error: String) -> BackendError {
     let normalized = error.to_lowercase();
     if normalized.contains("cancel") || normalized.contains("cancelad") {
         return BackendError::cancelled();
@@ -952,14 +980,41 @@ fn map_service_error(error: String) -> BackendError {
     {
         return BackendError::invalid_input(safe_validation_message(&normalized));
     }
-    if normalized.contains("unauthorized") {
+    if normalized.contains("http 403") {
+        return BackendError::new(
+            BackendErrorCode::ProviderUnavailable,
+            "Ollama rechazó el pedido (HTTP 403). Si la API key es correcta, el servidor está bloqueando este cliente.",
+            false,
+        );
+    }
+    if normalized.contains("unauthorized") || normalized.contains("http 401") {
         return BackendError::invalid_input(
             "Ollama rechazó la credencial. Revisá la API key en Configuración → IA.",
         );
     }
-    if normalized.contains("not found") && normalized.contains("model") {
+    if normalized.contains("not found") && normalized.contains("model") || normalized.contains("http 404") {
         return BackendError::invalid_input(
             "El modelo seleccionado no existe en el servidor de Ollama configurado.",
+        );
+    }
+    // Without network (a phone away from home): the AI needs internet, the
+    // rest of Notia keeps working on the copy.
+    if [
+        "unable to resolve host",
+        "unknownhost",
+        "no address associated",
+        "network is unreachable",
+        "failed to lookup address",
+        "dns error",
+        "enetunreach",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+    {
+        return BackendError::new(
+            BackendErrorCode::ProviderUnavailable,
+            "Sin conexión a internet: la IA la necesita para llegar a Ollama. El resto de Notia sigue funcionando.",
+            true,
         );
     }
     if normalized.contains("no se pudo conectar")
@@ -1133,6 +1188,57 @@ mod tests {
                 "tool_calls": [{"function": {"name": "read_note", "arguments": {"path": "a.md"}}}]
             }}))
         }
+    }
+
+    /// Records the model of each call.
+    struct ModelTransport {
+        models: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl OllamaTransport for ModelTransport {
+        fn chat(&self, _: &AiHttpSettings, model: &str, _: &[AiChatMessage], _: &Value, _: &Value, _: &RequestControl) -> Result<AiChatResult, BackendError> {
+            self.models.lock().expect("models lock").push(model.to_string());
+            Ok(AiChatResult { answer: "ok".to_string() })
+        }
+
+        fn tool_chat(&self, _: &AiHttpSettings, model: &str, _: &Value, _: &Value, _: &Value, _: u64, _: &RequestControl) -> Result<Value, BackendError> {
+            self.models.lock().expect("models lock").push(model.to_string());
+            Ok(json!({"message": {"role": "assistant", "content": "ok"}}))
+        }
+
+        fn stream_chat(
+            &self,
+            _: &AiHttpSettings,
+            _: &str,
+            _: &[AiChatMessage],
+            _: &Value,
+            _: &Value,
+            _: &RequestControl,
+            _: &mut dyn FnMut(AiChatStreamDelta) -> Result<(), BackendError>,
+        ) -> Result<String, BackendError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn calls_with_images_go_to_the_image_model() {
+        let models = Arc::new(Mutex::new(Vec::new()));
+        let provider = OllamaAgentProvider::with_transport(
+            config().with_image_model("gemma4:vision"),
+            ModelTransport { models: Arc::clone(&models) },
+        );
+        let control = RequestControl::new(None);
+        let mut with_image = request(false);
+        with_image.messages[0].images = vec!["aW1hZ2Vu".to_string()];
+        provider.chat(&request(false), &control).expect("text call");
+        provider.chat(&with_image, &control).expect("image call");
+        let mut tools_with_image = request(true);
+        tools_with_image.messages[0].images = vec!["aW1hZ2Vu".to_string()];
+        provider.tool_chat(&tools_with_image, &control).expect("tool call");
+        // Without an image model the general one reads the images.
+        let general = OllamaAgentProvider::with_transport(config(), ModelTransport { models: Arc::clone(&models) });
+        general.chat(&with_image, &control).expect("general call");
+        assert_eq!(*models.lock().expect("models lock"), vec!["qwen3:test", "gemma4:vision", "gemma4:vision", "qwen3:test"]);
     }
 
     fn config() -> OllamaProviderConfig {
@@ -1337,9 +1443,17 @@ mod tests {
         assert!(map_service_error("{\"error\":\"context length exceeded\"}".to_string())
             .message
             .ends_with("context length exceeded"));
+        let offline = map_service_error("java.net.UnknownHostException: Unable to resolve host \"ollama.com\"".to_string());
+        assert!(offline.message.starts_with("Sin conexión a internet"), "{}", offline.message);
         // A server failure is asked again; a rejected request is not.
         assert!(map_service_error("{\"error\":\"Internal Server Error (ref: 6b8fcb4a)\"}".to_string()).retryable);
         assert!(map_service_error("La IA respondio con HTTP 503 Service Unavailable.".to_string()).retryable);
+        // The Android bridge only says the status: it still names the cause.
+        assert!(map_service_error("Ollama respondio con HTTP 401.".to_string()).message.contains("API key"));
+        let forbidden = map_service_error("Ollama respondio con HTTP 403.".to_string());
+        assert!(forbidden.message.contains("403") && forbidden.message.contains("bloqueando"), "{}", forbidden.message);
+        assert!(map_service_error("Ollama respondio con HTTP 404.".to_string()).message.contains("modelo"));
+        assert!(map_service_error("Ollama respondio con HTTP 502.".to_string()).retryable);
         assert!(!map_service_error("{\"error\":\"context length exceeded\"}".to_string()).retryable);
         assert!(!map_service_error("bad Bearer abc".to_string()).message.contains("abc"));
         assert!(

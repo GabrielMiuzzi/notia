@@ -117,6 +117,7 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
         memory_tool("add_agent_biography", "Suma un hecho de la vida del usuario a su biografía narrada."),
         memory_tool("add_agent_talk", "Anota un rasgo de cómo habla el usuario."),
         memory_tool("add_agent_person", "Anota quién es una persona que menciona el usuario."),
+        memory_tool("add_agent_word", "Anota cómo se escribe una palabra que la transcripción de voz oye mal."),
         memory_tool(
             "add_agent_improvement",
             "Anota en improve.md un error de una herramienta, una herramienta que falta o algo de Notia a mejorar.",
@@ -278,6 +279,7 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
     catalog.extend(browser_tools());
     catalog.extend(whatsapp_tools());
     catalog.extend(script_tools());
+    catalog.extend(workflow_tools());
     catalog.into_iter().map(with_canonical_schema).collect()
 }
 
@@ -386,6 +388,25 @@ fn script_tools() -> Vec<ToolDefinition> {
             scopes: vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager],
             read_only: name == super::agent_scripts::LIST_TOOL,
             requires_confirmation: name == super::agent_scripts::SAVE_TOOL,
+        })
+        .collect()
+}
+
+/// The workflows chain the support scripts, so they follow their rules:
+/// saving or deleting one asks for confirmation (the person sees the
+/// diagram and the changes), running a saved one does not. Listing and
+/// reading are the read-only ones.
+fn workflow_tools() -> Vec<ToolDefinition> {
+    use super::workflows::tools::{is_workflow_write_tool, GET_TOOL, LIST_TOOL, WORKFLOW_TOOLS};
+    WORKFLOW_TOOLS
+        .into_iter()
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: "Usa los workflows de scripts del agente.".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            scopes: vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager],
+            read_only: matches!(name, LIST_TOOL | GET_TOOL),
+            requires_confirmation: is_workflow_write_tool(name),
         })
         .collect()
 }
@@ -658,6 +679,7 @@ pub fn tool_policy(tool_name: &str) -> ToolPolicy {
         | "add_agent_biography"
         | "add_agent_talk"
         | "add_agent_person"
+        | "add_agent_word"
         | "add_agent_improvement" => {
             ToolPolicy::Memory
         }
@@ -714,7 +736,7 @@ pub fn tool_policy(tool_name: &str) -> ToolPolicy {
         name if super::terminal::is_terminal_tool(name) => ToolPolicy::Terminal,
         name if super::browser::is_browser_tool(name) => ToolPolicy::Browser,
         name if super::whatsapp::is_whatsapp_tool(name) => ToolPolicy::WhatsApp,
-        name if super::agent_scripts::is_script_tool(name) => ToolPolicy::Scripts,
+        name if super::agent_scripts::is_script_tool(name) || super::workflows::tools::is_workflow_tool(name) => ToolPolicy::Scripts,
         "list_agenda" => ToolPolicy::AgendaRead,
         "create_agenda_event"
         | "delete_agenda_event"
@@ -797,6 +819,8 @@ pub fn authorize_tool_call(
 
     match tool_policy(&tool.name) {
         ToolPolicy::Public | ToolPolicy::LibraryRead | ToolPolicy::LibraryWrite => Ok(()),
+        // The transcription words also reach the Meeting chat, which keeps no memory.
+        ToolPolicy::Memory if tool.name == "add_agent_word" && context.allows_transcription_words() => Ok(()),
         ToolPolicy::Memory
             if context.actor.is_library_owner() && context.persistence_policy.allows_memory() =>
         {
@@ -924,9 +948,11 @@ pub fn authorize_tool_call(
             "Las acciones de IA son solo del Owner de la biblioteca.",
             false,
         )),
-        // The tasks keep the Owner's memory and answer the Owner.
+        // The tasks answer the Owner, also from an ephemeral chat (the side
+        // chat of «Tareas IA»); their phases run with the Owner's memory.
         ToolPolicy::AiTaskRead | ToolPolicy::AiTaskWrite
-            if context.actor.is_library_owner() && context.persistence_policy.allows_memory() =>
+            if context.actor.is_library_owner()
+                && context.persistence_policy != super::context::PersistencePolicy::PublishedNoMemory =>
         {
             Ok(())
         }
@@ -1513,12 +1539,19 @@ mod tests {
         assert!(authorize_tool_call(&context(BackendScope::Library), &principal(), &thought, ToolCatalogProjection::Full).is_ok());
         assert!(authorize_tool_call(&without_memory, &principal(), &thought, ToolCatalogProjection::Full).is_err());
         assert_eq!(restrict_tool_access(vec![thought], ToolAccess::ReadOnly, false).len(), 1);
-        for name in ["add_agent_biography", "add_agent_talk", "add_agent_person", "add_agent_improvement"] {
+        for name in ["add_agent_biography", "add_agent_talk", "add_agent_person", "add_agent_word", "add_agent_improvement"] {
             let tool = canonical_tool_catalog().into_iter().find(|tool| tool.name == name).expect("tool");
             assert!(!tool.requires_confirmation && tool_policy(name) == ToolPolicy::Memory);
             assert!(authorize_tool_call(&context(BackendScope::Library), &principal(), &tool, ToolCatalogProjection::Full).is_ok());
             assert!(authorize_tool_call(&without_memory, &principal(), &tool, ToolCatalogProjection::Full).is_err());
         }
+        // The Meeting chat keeps no memory but notes the words it corrects.
+        let mut meeting = without_memory.clone();
+        meeting.channel = super::super::BackendChannel::Meeting;
+        let word = canonical_tool_catalog().into_iter().find(|tool| tool.name == "add_agent_word").expect("tool");
+        assert!(authorize_tool_call(&meeting, &principal(), &word, ToolCatalogProjection::Full).is_ok());
+        assert!(authorize_tool_call(&meeting, &principal(), &memory, ToolCatalogProjection::Full).is_err());
+        assert!(authorize_tool_call(&meeting, &principal(), &note_chat_memory, ToolCatalogProjection::Full).is_err());
     }
 
     #[test]
@@ -1538,4 +1571,3 @@ mod tests {
         );
     }
 }
-

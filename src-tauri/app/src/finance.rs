@@ -762,7 +762,7 @@ pub fn finance_dev_seed_demo_data(
 pub(crate) fn validate_context(
     context: &FinanceContext,
     app: &crate::host::AppHandle,
-) -> Result<Connection, String> {
+) -> Result<crate::database::LibraryConnection, String> {
     #[cfg(target_os = "android")]
     {
         let directory_uri = context
@@ -833,20 +833,9 @@ fn validate_finance_actor(connection: &Connection, context: &FinanceContext) -> 
 /// Event the Finanzas screen listens to, to read its figures again.
 pub const FINANCE_DATA_CHANGED_EVENT: &str = "notia:finance-data-changed";
 
-/// Every finance write ends here: it saves the Android copy back to the
-/// library and tells the open screen that the records changed.
-pub(crate) fn sync_context(context: &FinanceContext, app: &crate::host::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    {
-        let directory_uri = context
-            .android_directory_uri
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "La biblioteca perdió su URI SAF. Volvé a seleccionarla.".to_string())?;
-        crate::database::sync_mobile_library_connection(app, directory_uri)?;
-    }
-    #[cfg(not(target_os = "android"))]
-    let _ = context;
+/// Every finance write ends here: it tells the open screen that the
+/// records changed.
+pub(crate) fn sync_context(_context: &FinanceContext, app: &crate::host::AppHandle) -> Result<(), String> {
     use crate::host::Emitter;
     if let Err(error) = app.emit(FINANCE_DATA_CHANGED_EVENT, ()) {
         log::warn!("[notia:finance] evento de cambio no emitido: {error}");

@@ -390,6 +390,10 @@ pub fn summary_view(data: &HealthData, today: Date) -> Value {
             "remainingKcal": plan.map(|plan| plan.kcal - eaten.kcal),
             "macrosG": MacroKey::ALL.iter().map(|key| (key.id().to_string(), round(eaten.get(*key)))).collect::<Map<_, _>>(),
             "meals": meals.iter().map(|meal| json!({ "id": meal.id, "category": meal.category.id(), "name": meal.name, "kcal": meal.nutrition.kcal })).collect::<Vec<_>>(),
+            // A day with nothing loaded is not a day at zero.
+            "logged": !meals.is_empty(),
+            "mainMealsMissing": main_meals_missing(&meals),
+            "note": if meals.is_empty() { Some("Hoy no hay comidas cargadas: el día está sin registro, no en cero. No lo informes como que no comió.") } else { None },
         },
         "waterTodayMl": data.water.get(&key).copied().unwrap_or_default(),
         "stepsToday": data.steps.get(&key),
@@ -412,6 +416,12 @@ pub fn summary_view(data: &HealthData, today: Date) -> Value {
         })),
         "measurements": data.measurements.len(),
     })
+}
+
+/// The main meals of the day with nothing loaded yet.
+fn main_meals_missing(meals: &[super::Meal]) -> Vec<&'static str> {
+    use super::MealCategory::{Almuerzo, Cena, Desayuno, Merienda};
+    [Desayuno, Almuerzo, Merienda, Cena].into_iter().filter(|category| !meals.iter().any(|meal| meal.category == *category)).map(|category| category.id()).collect()
 }
 
 /// Registros de un tipo entre dos fechas (los últimos 30 días si faltan).

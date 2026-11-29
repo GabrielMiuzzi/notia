@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   getSessionAiApiKey,
   subscribeSessionAiApiKey,
+  takeAiApiKeyClear,
   type AiPreferences,
 } from '../../../services/preferences/aiSettingsStorage'
 import { saveExplorerRefreshIntervalMs } from '../../../services/preferences/explorerPanelStorage'
@@ -153,7 +154,8 @@ export function useLibraryConfigSync({
 
     const libraryId = activeLibrary.id
     libraryConfigTimeoutRef.current = window.setTimeout(() => {
-      void writeLibraryConfig(libraryId, config).then((result) => {
+      const sent = takeAiApiKeyClear() && config.ia ? { ...config, ia: { ...config.ia, clearApiKey: true } } : config
+      void writeLibraryConfig(libraryId, sent).then((result) => {
         if (!result.ok || !result.config) return
         if (editGenerationRef.current === generation) applyStoredConfig(result.config)
         else storedConfigRef.current = result.config

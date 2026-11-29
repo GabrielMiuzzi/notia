@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::error::{BackendError, BackendErrorCode};
 use crate::task_manager_tools::{
     TaskColumnKind, TaskGroupDto, TaskManagerContextDto, TaskManagerReadPort, TaskMutationDto, TaskPriority, TaskState,
-    TaskTicketDto, TaskTicketListRequest, TaskTicketReadRequest, TaskUpdateFieldsDto, MAX_TASK_RESULTS,
+    TaskTicketDto, TaskTicketListRequest, TaskTicketReadRequest, TaskTicketSummaryDto, TaskUpdateFieldsDto, MAX_TASK_RESULTS,
 };
 
 const STATE_NAMES: &str = "Pendiente, En progreso, Bloqueada, Finalizada o Cancelada";
@@ -391,27 +391,91 @@ pub fn ticket_ids_to_read(arguments: &Value) -> Result<Vec<String>, BackendError
 /// instead of failing the others.
 pub fn read_tickets_by_id(port: &dyn TaskManagerReadPort, context: &TaskManagerContextDto, arguments: &Value) -> Result<Value, BackendError> {
     let include_archived = arguments.get("includeArchived").and_then(Value::as_bool).unwrap_or(true);
-    let mut tickets = Vec::new();
-    let mut not_read = Vec::new();
-    for ticket_id in ticket_ids_to_read(arguments)? {
-        let request = TaskTicketReadRequest {
+    let read = |ticket_id: &str| {
+        port.read_ticket(&TaskTicketReadRequest {
             context: context.clone(),
-            ticket_id: ticket_id.clone(),
+            ticket_id: ticket_id.to_string(),
             include_archived,
             subtask_offset: 0,
             subtask_limit: MAX_TASK_RESULTS,
             comment_offset: 0,
             comment_limit: MAX_TASK_RESULTS,
-        };
-        match port.read_ticket(&request) {
+        })
+    };
+    let mut tickets = Vec::new();
+    let mut not_read = Vec::new();
+    let mut known: Option<Vec<TaskTicketSummaryDto>> = None;
+    for ticket_id in ticket_ids_to_read(arguments)? {
+        match read(&ticket_id) {
             Ok(ticket) => tickets.push(ticket),
-            Err(error) if matches!(error.code, BackendErrorCode::NotFound | BackendErrorCode::Forbidden | BackendErrorCode::InvalidInput) => {
+            Err(error) if error.code == BackendErrorCode::NotFound => {
+                // A cut id (or the title) of one ticket reads that ticket;
+                // otherwise the ids that start like it are suggested.
+                let all = known.get_or_insert_with(|| every_ticket(port, context));
+                let candidates = id_candidates(all, &ticket_id);
+                match candidates.as_slice() {
+                    [only] => match read(&only.ticket_id) {
+                        Ok(ticket) => tickets.push(ticket),
+                        Err(error) => not_read.push(json!({ "ticketId": ticket_id, "error": error.message })),
+                    },
+                    [] => not_read.push(json!({ "ticketId": ticket_id, "error": format!("{} No hay un ticket cuyo id empiece así: buscalo con search_task_tickets.", error.message) })),
+                    several => not_read.push(json!({
+                        "ticketId": ticket_id,
+                        "error": "El id está incompleto y coincide con varios tickets: usá el id completo.",
+                        "candidates": several.iter().take(5).map(|ticket| json!({ "ticketId": ticket.ticket_id, "title": ticket.title })).collect::<Vec<_>>(),
+                    })),
+                }
+            }
+            Err(error) if matches!(error.code, BackendErrorCode::Forbidden | BackendErrorCode::InvalidInput) => {
                 not_read.push(json!({ "ticketId": ticket_id, "error": error.message }))
             }
             Err(error) => return Err(error),
         }
     }
     Ok(json!({ "tickets": tickets, "notRead": not_read }))
+}
+
+/// Every ticket within reach, archived ones too (a bounded number of pages).
+fn every_ticket(port: &dyn TaskManagerReadPort, context: &TaskManagerContextDto) -> Vec<TaskTicketSummaryDto> {
+    const MAX_PAGES: usize = 40;
+    let mut all = Vec::new();
+    for _ in 0..MAX_PAGES {
+        let Ok(page) = port.list_tickets(&TaskTicketListRequest {
+            context: context.clone(),
+            board_id: None,
+            group_id: None,
+            states: Vec::new(),
+            priorities: Vec::new(),
+            query: String::new(),
+            title_prefix: String::new(),
+            include_archived: true,
+            offset: all.len(),
+            limit: MAX_TASK_RESULTS,
+        }) else {
+            break;
+        };
+        let more = page.has_more && !page.items.is_empty();
+        all.extend(page.items);
+        if !more {
+            break;
+        }
+    }
+    all
+}
+
+/// The tickets a wrong id may mean: those whose id starts with it (at least
+/// 4 characters), or whose title is it.
+fn id_candidates<'a>(tickets: &'a [TaskTicketSummaryDto], given: &str) -> Vec<&'a TaskTicketSummaryDto> {
+    let given = given.trim();
+    let lowered = given.to_lowercase();
+    let by_title = tickets.iter().filter(|ticket| crate::text_search::fold(&ticket.title) == crate::text_search::fold(given)).collect::<Vec<_>>();
+    if !by_title.is_empty() {
+        return by_title;
+    }
+    if given.chars().count() < 4 {
+        return Vec::new();
+    }
+    tickets.iter().filter(|ticket| ticket.ticket_id.to_lowercase().starts_with(&lowered)).collect()
 }
 
 #[cfg(test)]

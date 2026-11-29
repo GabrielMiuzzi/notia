@@ -259,6 +259,11 @@ pub struct AgentRuntimeOptions {
     /// Model that decides whether a reply without tools only announces a
     /// step; without it, fixed phrases decide (`contains_pending_action`).
     pub continuation_judge: Option<super::continuation::ContinuationJudge>,
+    /// Tools that ask for confirmation in the catalog but run without asking
+    /// in this library (Configuración → IA → Confirmaciones), as with
+    /// «Confirmar todos»: the preview still validates the input, and the
+    /// change runs as confirmed against it.
+    pub auto_confirmed_tools: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +284,7 @@ impl Default for AgentRuntimeOptions {
             stream_final_response: true,
             projection: ToolCatalogProjection::Full,
             continuation_judge: None,
+            auto_confirmed_tools: HashSet::new(),
         }
     }
 }
@@ -554,7 +560,7 @@ fn run_agent_inner(
                     request_id: request.context.request_id.clone(),
                     changed: false,
                     rounds,
-                    response: channel_response("La operación fue rechazada.".to_string()),
+                    response: channel_response(declined_message(&continuation.pending_call.name)),
                     tool_results,
                 };
                 state.store_response(&request.context, &request.idempotency_key, &response)?;
@@ -710,6 +716,9 @@ fn run_agent_inner(
 
     while options.max_rounds.is_none_or(|max| rounds < max) {
         control.check()?;
+        // What the person said while the run worked goes in before the
+        // next call, so the agent follows it from this round on.
+        messages.extend(control.take_guidance().iter().map(|text| person_guidance(text)));
         rounds += 1;
         emit(
             events,
@@ -1175,7 +1184,10 @@ fn run_agent_inner(
                         Err(error) => return Err(error),
                     }
                 }
-                if tool.requires_confirmation && authorization.is_ok() && rejected_input.is_none() && !approve_all {
+                // The library turned off this tool's confirmation: it runs
+                // as if confirmed, like «Confirmar todos».
+                let auto_confirmed = tool.requires_confirmation && options.auto_confirmed_tools.contains(&call.name);
+                if tool.requires_confirmation && authorization.is_ok() && rejected_input.is_none() && !approve_all && !auto_confirmed {
                     if let Some(interactions) = interactions {
                         let preview = preflight_preview.flatten();
                         state.store_continuation(
@@ -1244,7 +1256,7 @@ fn run_agent_inner(
                         )?;
                     }
                 }
-                let confirmed = approve_all && (tool.requires_confirmation || call.name == "request_user_confirmation");
+                let confirmed = auto_confirmed || (approve_all && (tool.requires_confirmation || call.name == "request_user_confirmation"));
                 let run = || {
                     if approved_plan {
                         return Ok(approved_plan_result(&call));
@@ -1598,6 +1610,19 @@ fn announces_pending_step(
         judge.announces_pending_step(&request.context, control, last_request, content, tools_run)
     });
     judged.unwrap_or_else(|| contains_pending_action(content))
+}
+
+/// An indication of the person that arrived while the run worked.
+fn person_guidance(text: &str) -> ProviderMessage {
+    ProviderMessage {
+        role: ProviderMessageRole::User,
+        content: format!(
+            "Indicación nueva de la persona mientras trabajabas (seguila desde ahora, sin repetir lo que ya hiciste salvo que lo pida):\n{text}"
+        ),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_name: None,
+    }
 }
 
 fn system_correction(content: &str) -> ProviderMessage {
@@ -2025,6 +2050,15 @@ fn fail(
     Err(error)
 }
 
+/// The answer of a request whose change the person did not approve: which
+/// change, and that it was cancelled or its confirmation expired, so a
+/// later turn knows why it is missing and does not retry on its own.
+fn declined_message(tool_name: &str) -> String {
+    format!(
+        "La operación fue rechazada: no se aplicó el cambio ({tool_name}) porque la persona lo canceló o la confirmación venció sin respuesta. Nada quedó a medias; para hacerlo hay que volver a pedirlo y confirmarlo."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2067,7 +2101,9 @@ mod tests {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            fixed_prompt: false,
             ai_task: None,
+            workflow_node: None,
         }
     }
 
@@ -2463,6 +2499,53 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_whose_confirmation_the_library_turned_off_runs_without_asking() {
+        let run = |auto: &[&str], executor: &Executor| {
+            let provider = Provider {
+                responses: Mutex::new(vec![
+                    assistant(
+                        "",
+                        vec![ProviderToolCall {
+                            id: "call-1".into(),
+                            name: "move_gmail_messages".into(),
+                            arguments: serde_json::json!({"ids": ["m-1"], "label": "Bancos"}),
+                        }],
+                    ),
+                    assistant("Listo, los moví.", Vec::new()),
+                ]),
+                calls: Mutex::new(0),
+            };
+            let mut save = tool("move_gmail_messages", false);
+            save.requires_confirmation = true;
+            let options = AgentRuntimeOptions {
+                auto_confirmed_tools: auto.iter().map(|name| name.to_string()).collect(),
+                ..AgentRuntimeOptions::default()
+            };
+            run_agent_inner(
+                &provider,
+                executor,
+                &NoopAgentState,
+                &VecEventSink::default(),
+                &request(vec![save]),
+                &principal(),
+                &RequestControl::new(None),
+                &options,
+                None,
+                None,
+                None,
+            )
+        };
+        let executor = read_executor();
+        assert_eq!(run(&["move_gmail_messages"], &executor).expect("runs").response.markdown, "Listo, los moví.");
+        assert_eq!(*executor.executions.lock().expect("executions"), 1);
+
+        // Another tool turned off does not change this one.
+        let executor = read_executor();
+        assert_eq!(run(&["send_gmail_message"], &executor).expect_err("asks").code, BackendErrorCode::Conflict);
+        assert_eq!(*executor.executions.lock().expect("executions"), 0);
+    }
+
+    #[test]
     fn a_proposal_instead_of_a_change_goes_back_to_the_model() {
         let executor = read_executor();
         let decision = ConfirmationDecision {
@@ -2480,7 +2563,7 @@ mod tests {
 
         let decision = ConfirmationDecision { accepted: false, ..accepted(false) };
         let (result, calls) = resume_confirmation(decision, &read_executor());
-        assert_eq!(result.expect("a plain rejection ends").response.markdown, "La operación fue rechazada.");
+        assert!(result.expect("a plain rejection ends").response.markdown.starts_with("La operación fue rechazada: no se aplicó el cambio ("));
         assert_eq!(calls, 0);
     }
 
@@ -2955,6 +3038,56 @@ mod tests {
 
     fn call(id: &str, name: &str, arguments: serde_json::Value) -> ProviderToolCall {
         ProviderToolCall { id: id.into(), name: name.into(), arguments }
+    }
+
+    /// The person speaks while the first round works: the next call carries it once.
+    struct SteeredProvider(RecordingProvider);
+
+    impl AgentProvider for SteeredProvider {
+        fn chat(&self, request: &ProviderRequest, control: &RequestControl) -> Result<ProviderResponse, BackendError> {
+            if self.0.seen.lock().expect("seen").is_empty() {
+                assert!(control.push_guidance("Usá la planilla nueva."));
+            }
+            self.0.chat(request, control)
+        }
+        fn stream_chat(
+            &self,
+            request: &ProviderRequest,
+            control: &RequestControl,
+            _: &mut dyn FnMut(ProviderStreamDelta) -> Result<(), BackendError>,
+        ) -> Result<ProviderResponse, BackendError> {
+            self.chat(request, control)
+        }
+        fn tool_chat(&self, request: &ProviderRequest, control: &RequestControl) -> Result<ProviderResponse, BackendError> {
+            self.chat(request, control)
+        }
+    }
+
+    #[test]
+    fn guidance_of_the_person_reaches_the_next_round_once() {
+        let provider = SteeredProvider(RecordingProvider::new(vec![
+            assistant("", vec![call("read-1", "read_library_documents", serde_json::json!({}))]),
+            assistant("", vec![call("read-2", "read_library_documents", serde_json::json!({ "page": 2 }))]),
+            assistant("Listo.", Vec::new()),
+        ]));
+        run_agent(
+            &provider,
+            &read_executor(),
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("read_library_documents", true)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("agent completes");
+        let seen = provider.0.seen.lock().expect("seen").clone();
+        let told = |messages: &[ProviderMessage]| {
+            messages.iter().filter(|message| message.role == ProviderMessageRole::User && message.content.contains("Usá la planilla nueva.")).count()
+        };
+        assert_eq!(told(&seen[0]), 0);
+        assert_eq!(told(&seen[1]), 1);
+        assert_eq!(told(&seen[2]), 1);
     }
 
     /// Reads the calls and changes the document on every write.

@@ -6,7 +6,8 @@
 
 pub mod host;
 pub mod registry;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+// Android serves only its own window, from the backend's process.
+#[cfg(not(target_os = "ios"))]
 pub mod server;
 
 pub mod backend;
@@ -14,7 +15,10 @@ pub mod backend_ollama;
 mod backend_runtime;
 pub mod backend_tauri;
 mod backup;
+mod app_lifecycle;
 mod database;
+mod device_capabilities;
+pub mod diagnostics;
 mod finance;
 mod finance_agent_inputs;
 mod finance_edits;
@@ -38,9 +42,12 @@ mod client_status;
 mod connection;
 mod device_role;
 mod host_client;
+mod http_client;
 mod host_mirror;
 mod host_sync;
-mod row_sync;
+mod sync_outbox;
+mod sync_signal;
+mod sync_conflicts;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod host_server;
 mod config_vault;
@@ -48,6 +55,7 @@ mod device_secret;
 mod agent_autonomy;
 mod ai_actions;
 mod ai_task_runner;
+mod workflows;
 mod recipes;
 mod gym;
 mod health;
@@ -85,6 +93,7 @@ mod library_users;
 mod local_time;
 mod meeting;
 mod meeting_history;
+mod meeting_second_pass;
 mod mermaid_editor;
 mod meeting_media;
 mod home;
@@ -168,6 +177,7 @@ pub fn create_app(paths: AppPaths, ports: HostPorts) -> AppContext {
         ..ports
     };
     let app = AppContext::new(paths, ports);
+    diagnostics::remember_data_dir(&app);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     app.manage(server::SharedEventHub(hub));
     app.manage(state::bluetooth_state::ColdPassBluetoothState::default());
@@ -207,6 +217,18 @@ pub fn create_app(paths: AppPaths, ports: HostPorts) -> AppContext {
     app
 }
 
+/// A worker process of the app (`notia --worker diarize --job <file>`, on
+/// Windows and Linux): runs it and returns its exit code; `None` when the
+/// command line is not a worker's.
+pub fn run_worker(args: &[String]) -> Option<i32> {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if services::speech_service::isolated::requested(args) {
+        return Some(services::speech_service::isolated::run(args));
+    }
+    let _ = args;
+    None
+}
+
 /// Starts what the mode of this device needs (Settings → General → «Modo
 /// de ejecución»): the server of a host or the link of a client. Only the
 /// app window calls it; the headless server serves on its own.
@@ -217,18 +239,28 @@ pub fn start_device_services(app: &AppContext) {
 /// Startup hooks, in the order they must run. Each hook keeps the name of
 /// its native plugin so the host registers the Kotlin side under it.
 pub fn startup_hooks() -> Vec<TauriPlugin> {
-    vec![
-        library_registry::init(),
-        backup::service::init(),
-        telegram_worker::init(),
-        whatsapp::init(),
-        webhooks::init(),
-        agent_autonomy::init(),
-        ai_actions::init(),
-        ai_task_runner::init(),
-        agenda_sync::init(),
-        task_manager_publication_source::init(),
-        public_spaces::init(),
+    let mut hooks = vec![library_registry::init()];
+    // The library's services (Telegram, WhatsApp, webhook, autonomous agent,
+    // AI actions and tasks, Google Calendar, backups, publication) never run
+    // on a phone (`device_role`): there their threads would only wake up to
+    // find out, so they are not started at all.
+    if !cfg!(any(target_os = "android", target_os = "ios")) {
+        hooks.extend([
+            backup::service::init(),
+            telegram_worker::init(),
+            whatsapp::init(),
+            webhooks::init(),
+            agent_autonomy::init(),
+            ai_actions::init(),
+            ai_task_runner::init(),
+            workflows::init(),
+            agenda_sync::init(),
+            task_manager_publication_source::init(),
+            public_spaces::init(),
+            meeting_second_pass::init(),
+        ]);
+    }
+    hooks.extend([
         database::init(),
         mobile_ai_bridge::init(),
         mobile_continuity::init(),
@@ -236,5 +268,6 @@ pub fn startup_hooks() -> Vec<TauriPlugin> {
         mobile_directory_picker::init(),
         mobile_speech_permission::init(),
         services::speech_service::init_preload(),
-    ]
+    ]);
+    hooks
 }

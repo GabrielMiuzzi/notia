@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useAppDispatch, useAppSelector } from '../../store/hooks'
 import { selectSettingsActiveSection } from '../../features/ui/uiSelectors'
-import { Brain, ChevronDown, Eye, FolderOpen, KeyRound, Lock, Pencil, Play, Plus, RotateCcw, Trash2, TriangleAlert, Unlink, Wrench, X } from 'lucide-react'
+import { FolderOpen, KeyRound, Lock, Pencil, Play, Plus, RotateCcw, Trash2, TriangleAlert, Unlink, X } from 'lucide-react'
 import {
   clampOcrDebounceMs,
   INKMATH_OCR_DEBOUNCE_MAX_MS,
@@ -11,6 +11,7 @@ import type { InkMathPreferences } from '../../services/preferences/inkMathSetti
 import {
   getDefaultOllamaApiUrl,
   getSessionAiApiKey,
+  requestAiApiKeyClear,
   subscribeSessionAiApiKey,
   type AiPreferences,
 } from '../../services/preferences/aiSettingsStorage'
@@ -28,7 +29,12 @@ import { WebhookSection } from './settings/WebhookSection'
 import { WhatsAppSection } from './settings/WhatsAppSection'
 import { WeatherSection } from './settings/WeatherSection'
 import { ImageModelsSection } from './settings/ImageModelsSection'
+import { AiModelPicker } from './settings/AiModelPicker'
+import { ConfirmationsSection } from './settings/ConfirmationsSection'
 import { RunModeSection } from './settings/RunModeSection'
+import { DiagnosticsSection } from './settings/DiagnosticsSection'
+import { KeepRunningSection } from './settings/KeepRunningSection'
+import { SyncConflictsSection } from './settings/SyncConflictsSection'
 import { fetchConnection } from '../../services/connection/connectionRuntime'
 import { selectQwen3TtsSettings, selectSpeechRecognitionSettings, selectTheme } from '../../features/preferences/preferencesSelectors'
 import { setQwen3TtsSettings, setSpeechRecognitionSettings } from '../../features/preferences/preferencesSlice'
@@ -39,8 +45,6 @@ import { clearAllFinanceData } from '../../modules/finance/services/financeServi
 import { financeErrorMessage } from '../../modules/finance/engines/financeError'
 import { notifyFinanceDataChanged } from '../../modules/finance/services/financeDataEvents'
 import { ConfirmationDialogModal } from './ConfirmationDialogModal'
-import { useSubmenuEngine } from '../../hooks/useSubmenuEngine'
-import { NotiaSubmenuPanel } from './NotiaSubmenuPanel'
 import { NotiaSelectMenu } from '../common/NotiaSelectMenu'
 import { disableBackups, loadBackupStatus, pickBackupDirectory, type BackupStatus } from '../../services/preferences/backupSettingsStorage'
 import { saveDevicePreferences } from '../../services/preferences/devicePreferencesStorage'
@@ -51,6 +55,7 @@ import { getTaskManagerPublicationStatus, getTaskManagerPublicationUrl, openTask
 import { loadTaskManagerPublicationTelemetry, recordTaskManagerPublicationTelemetry } from '../../modules/task-manager/services/taskManagerPublicationTelemetry'
 import { isProtectedContext, normalizeContextTag, type LibraryContext } from '../../services/contexts/libraryContexts'
 import { backendPlatform, backendSupports } from '../../services/transport'
+import { useDeviceCapabilities } from '../../services/device/deviceCapabilities'
 import {
   createLibraryRole,
   createLibraryUser,
@@ -194,6 +199,9 @@ export function SettingsModal({
   const [ollamaUrlDraft, setOllamaUrlDraft] = useState(incomingAiPreferences.ollamaUrl)
   const [apiKeyDraft, setApiKeyDraft] = useState(incomingAiPreferences.apiKey)
   const [selectedModelDraft, setSelectedModelDraft] = useState(incomingAiPreferences.selectedModel)
+  const [imageModelDraft, setImageModelDraft] = useState(incomingAiPreferences.imageModel ?? '')
+  const [routingModelDraft, setRoutingModelDraft] = useState(incomingAiPreferences.routingModel ?? '')
+  const [skipConfirmationDraft, setSkipConfirmationDraft] = useState(incomingAiPreferences.skipConfirmation ?? [])
   const [thinkingEnabledDraft, setThinkingEnabledDraft] = useState(incomingAiPreferences.thinkingEnabled)
   const [thinkingLevelDraft, setThinkingLevelDraft] = useState(incomingAiPreferences.thinkingLevel)
   const [progressModeDraft, setProgressModeDraft] = useState(incomingAiPreferences.progressMode)
@@ -227,7 +235,6 @@ export function SettingsModal({
     message: string
   }>({ tone: 'idle', message: 'Esta acción elimina definitivamente todos los datos del módulo Finanzas en la biblioteca activa.' })
   const [availableModels, setAvailableModels] = useState<AiModelOption[]>([])
-  const [isModelMenuOpen, setIsModelMenuOpen] = useState(false)
   const [newContextTag, setNewContextTag] = useState('')
   const [newContextColor, setNewContextColor] = useState('#64748B')
   const [libraryRoles, setLibraryRoles] = useState<LibraryRole[]>([])
@@ -245,10 +252,6 @@ export function SettingsModal({
   const [renameDraft, setRenameDraft] = useState('')
   const [deleteUser, setDeleteUser] = useState<LibraryUser | null>(null)
   const libraryDataGenerationRef = useRef(0)
-  const { triggerRef: modelTriggerRef, panelRef: modelPanelRef } = useSubmenuEngine<HTMLButtonElement, HTMLDivElement>({
-    open: isModelMenuOpen,
-    onClose: () => setIsModelMenuOpen(false),
-  })
   const [isLoadingModels, setIsLoadingModels] = useState(false)
   const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null)
   const [aiHealthStatus, setAiHealthStatus] = useState<{
@@ -265,9 +268,17 @@ export function SettingsModal({
   const platform = backendPlatform()
   const runtimeDevice = getRuntimeDevice()
   const isAndroidBackend = platform === 'android'
-  const visibleSections = platform === 'windows'
-    ? SETTINGS_SECTIONS
-    : SETTINGS_SECTIONS.filter((section) => section !== 'Backups' && section !== 'Publicar' && (!isAndroidBackend || section !== 'Telegram'))
+  // The backend says what its device offers; until it answers, the platform
+  // gives the same answer.
+  const capabilities = useDeviceCapabilities()
+  const offers = {
+    Telegram: capabilities?.telegram ?? !isAndroidBackend,
+    WhatsApp: capabilities?.whatsapp ?? !isAndroidBackend,
+    Webhook: capabilities?.webhook ?? !isAndroidBackend,
+    Backups: capabilities?.backups ?? platform === 'windows',
+    Publicar: capabilities?.publication ?? platform === 'windows',
+  } satisfies Partial<Record<SettingsSection, boolean>>
+  const visibleSections = SETTINGS_SECTIONS.filter((section) => !(section in offers) || offers[section as keyof typeof offers])
   const [searchQuery, setSearchQuery] = useState('')
   const [financeConfirmText, setFinanceConfirmText] = useState('')
   const paneRef = useRef<HTMLDivElement | null>(null)
@@ -276,9 +287,10 @@ export function SettingsModal({
     paneRef.current?.scrollTo({ top: 0 })
   }, [activeSection])
 
+  const activeHidden = !visibleSections.includes(activeSection)
   useEffect(() => {
-    if (isAndroidBackend && activeSection === 'Telegram') setActiveSection('General')
-  }, [activeSection, isAndroidBackend])
+    if (activeHidden) setActiveSection('General')
+  }, [activeHidden])
   const publishedBoardNames = new Set(taskManagerPublicationPreferences.publishedBoardNames)
   const refreshBounds = getExplorerRefreshIntervalBounds()
   const refreshSliderMin = refreshBounds.allowDisabled ? 0 : refreshBounds.minSeconds
@@ -296,6 +308,9 @@ export function SettingsModal({
     ollamaUrl: ollamaUrlDraft,
     apiKey: apiKeyDraft,
     selectedModel: selectedModelDraft,
+    imageModel: imageModelDraft,
+    routingModel: routingModelDraft,
+    skipConfirmation: skipConfirmationDraft,
     thinkingEnabled: thinkingEnabledDraft,
     thinkingLevel: thinkingLevelDraft,
     progressMode: progressModeDraft,
@@ -313,6 +328,9 @@ export function SettingsModal({
     setOllamaUrlDraft(incomingAiPreferences.ollamaUrl)
     setApiKeyDraft(incomingAiPreferences.apiKey)
     setSelectedModelDraft(incomingAiPreferences.selectedModel)
+    setImageModelDraft(incomingAiPreferences.imageModel ?? '')
+    setRoutingModelDraft(incomingAiPreferences.routingModel ?? '')
+    setSkipConfirmationDraft(incomingAiPreferences.skipConfirmation ?? [])
     setThinkingEnabledDraft(incomingAiPreferences.thinkingEnabled)
     setThinkingLevelDraft(incomingAiPreferences.thinkingLevel)
     setProgressModeDraft(incomingAiPreferences.progressMode)
@@ -323,6 +341,9 @@ export function SettingsModal({
     incomingAiPreferences.apiKey,
     incomingAiPreferences.ollamaUrl,
     incomingAiPreferences.selectedModel,
+    incomingAiPreferences.imageModel,
+    incomingAiPreferences.routingModel,
+    incomingAiPreferences.skipConfirmation,
     incomingAiPreferences.thinkingEnabled,
     incomingAiPreferences.thinkingLevel,
     incomingAiPreferences.progressMode,
@@ -489,6 +510,8 @@ export function SettingsModal({
   }, [aiPreferences, onAiPreferencesChange, open])
 
   const commitAiPreferences = () => {
+    // Emptying the field is the only way to erase the stored credential.
+    if (!apiKeyDraft.trim() && getSessionAiApiKey()) requestAiApiKeyClear()
     onAiPreferencesChange(draftAiPreferences)
   }
 
@@ -832,6 +855,8 @@ export function SettingsModal({
               {activeSection === 'General' ? (
                 <>
                 <RunModeSection />
+                <KeepRunningSection />
+                <SyncConflictsSection libraryId={activeLibrary?.id ?? null} />
                 <SettingsCard>
                   <SettingsRow label="Versión" description="Versión instalada del proyecto." inline>
                     <span className="notia-settings-value">v{projectVersion}</span>
@@ -843,6 +868,7 @@ export function SettingsModal({
                     <span className="notia-settings-plain notia-settings-plain--strong">{libraryName}</span>
                   </SettingsRow>
                 </SettingsCard>
+                <DiagnosticsSection libraryId={activeLibrary?.id ?? null} />
                 </>
               ) : activeSection === 'Contextos' ? (
                 <>
@@ -1194,51 +1220,47 @@ export function SettingsModal({
                       </NotiaButton>
                     </SettingsFooter>
                   </SettingsCard>
-                  <SettingsCard title="Modelo">
-                    <SettingsRow label="Modelo de Ollama" description="Para enviar imágenes, elegí uno con capacidad de visión.">
-                      <div className="notia-ai-model-select">
-                        <button
-                          ref={modelTriggerRef}
-                          type="button"
-                          className="notia-ai-model-select-trigger notia-settings-field"
-                          aria-label={`Modelo de Ollama: ${selectedModelDraft || 'sin seleccionar'}`}
-                          aria-haspopup="listbox"
-                          aria-expanded={isModelMenuOpen}
-                          aria-controls={isModelMenuOpen ? 'notia-ai-model-select-menu' : undefined}
-                          onClick={() => setIsModelMenuOpen((current) => !current)}
-                          disabled={isLoadingModels || availableModels.length === 0}
-                        >
-                          <span>{selectedModelDraft || (isLoadingModels ? 'Cargando modelos…' : 'No hay modelos disponibles')}</span>
-                          <ChevronDown size={16} aria-hidden="true" />
-                        </button>
-                        {isModelMenuOpen ? (
-                          <NotiaSubmenuPanel ref={modelPanelRef} id="notia-ai-model-select-menu" className="notia-ai-model-select-menu" role="listbox" aria-label="Modelos de Ollama">
-                            {availableModels.map((model) => (
-                              <button
-                                type="button"
-                                role="option"
-                                aria-selected={model.name === selectedModelDraft}
-                                className={`notia-ai-model-select-option${model.name === selectedModelDraft ? ' is-selected' : ''}`}
-                                key={model.name}
-                                onClick={() => {
-                                  const nextValue = model.name
-                                  setSelectedModelDraft(nextValue)
-                                  onAiPreferencesChange({ ...draftAiPreferences, selectedModel: nextValue })
-                                  setIsModelMenuOpen(false)
-                                }}
-                              >
-                                <span className="notia-ai-model-select-name">{model.name}</span>
-                                <span className="notia-ai-model-capabilities">
-                                  {model.supportsThinking ? <span title="Admite thinking"><Brain size={13} /> Thinking</span> : null}
-                                  {model.supportsVision ? <span title="Admite imágenes"><Eye size={13} /> Vision</span> : null}
-                                  {model.supportsTools ? <span title="Admite tool calling nativo"><Wrench size={13} /> Tools</span> : null}
-                                  {!model.supportsThinking && !model.supportsVision && !model.supportsTools ? <span>Texto</span> : null}
-                                </span>
-                              </button>
-                            ))}
-                          </NotiaSubmenuPanel>
-                        ) : null}
-                      </div>
+                  <SettingsCard title="Modelos">
+                    <SettingsRow label="Modelo general" description="Responde los chats, Telegram, las Tareas y Acciones IA.">
+                      <AiModelPicker
+                        id="notia-ai-model-select-menu"
+                        label="Modelo general"
+                        value={selectedModelDraft}
+                        models={availableModels}
+                        loading={isLoadingModels}
+                        onChange={(nextValue) => {
+                          setSelectedModelDraft(nextValue)
+                          onAiPreferencesChange({ ...draftAiPreferences, selectedModel: nextValue })
+                        }}
+                      />
+                    </SettingsRow>
+                    <SettingsRow label="Modelo para imágenes" description="Lee las fotos, los PDF escaneados y las fórmulas a mano. Elegí uno con Vision.">
+                      <AiModelPicker
+                        id="notia-ai-image-model-select-menu"
+                        label="Modelo para imágenes"
+                        value={imageModelDraft}
+                        models={availableModels}
+                        loading={isLoadingModels}
+                        emptyLabel="Igual que el general"
+                        onChange={(nextValue) => {
+                          setImageModelDraft(nextValue)
+                          onAiPreferencesChange({ ...draftAiPreferences, imageModel: nextValue })
+                        }}
+                      />
+                    </SettingsRow>
+                    <SettingsRow label="Modelo para routing" description="Hace la primera llamada de cada mensaje: elige las herramientas, el agente y si hace falta thinking. Conviene uno chico y rápido.">
+                      <AiModelPicker
+                        id="notia-ai-routing-model-select-menu"
+                        label="Modelo para routing"
+                        value={routingModelDraft}
+                        models={availableModels}
+                        loading={isLoadingModels}
+                        emptyLabel="Igual que el general"
+                        onChange={(nextValue) => {
+                          setRoutingModelDraft(nextValue)
+                          onAiPreferencesChange({ ...draftAiPreferences, routingModel: nextValue })
+                        }}
+                      />
                     </SettingsRow>
                     {modelsErrorMessage ? <SettingsNotice tone="error">{modelsErrorMessage}</SettingsNotice> : null}
                     {selectedModelOption?.supportsThinking ? (
@@ -1334,6 +1356,13 @@ export function SettingsModal({
                       />
                     </SettingsRow>
                   </SettingsCard>
+                  <ConfirmationsSection
+                    skipped={skipConfirmationDraft}
+                    onChange={(nextValue) => {
+                      setSkipConfirmationDraft(nextValue)
+                      onAiPreferencesChange({ ...draftAiPreferences, skipConfirmation: nextValue })
+                    }}
+                  />
                   <p className="notia-settings-note">En Android, Notia usa el bridge nativo hacia Python embebido, con el mismo esquema Bearer.</p>
                 </>
               ) : activeSection === 'Voz' ? (

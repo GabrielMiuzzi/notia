@@ -373,6 +373,27 @@ Estado al cierre de los pendientes de la separación:
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
 
+## Estado sincronizado de esta iteración: HTTPS en Android sin cierre de la app
+
+**Problema.** En Android, Notia se cerraba al entrar a Gimnasio o a cualquier módulo que no fuera un archivo Markdown. `adb logcat` mostró un panic de Rust en el hilo `notia-async`: `rustls-platform-verifier-0.6.2/src/android.rs:94: Expect rustls-platform-verifier to be initialized`, seguido de `SIGABRT`. Con la feature `rustls`, `reqwest::Client::builder()` verifica certificados con `rustls-platform-verifier`, que en Android necesita inicializarse por JNI con el `Context` de la app; Notia nunca lo hacía, así que la primera petición HTTPS (clima, feriados, IA, Telegram, correo, finanzas, imágenes) abortaba el proceso. Las notas Markdown no hacen peticiones HTTPS y la sincronización con el host usa su propia configuración TLS, por eso no fallaban.
+
+**Cambio.** `http_client::client_builder()` (`src-tauri/app/src/http_client.rs`) es el único constructor de clientes HTTP hacia internet:
+- **Android:** `tls_certs_only` con las raíces de Mozilla de `webpki-root-certs` (cargadas una vez en un `OnceLock`). No usa el verificador de la plataforma ni JNI. Límite: ignora certificados de autoridad instalados a mano por la persona en Android.
+- **Windows, Linux y macOS:** `reqwest::Client::builder()` sin cambios, con el almacén de certificados del sistema.
+- `host_client` conserva su configuración TLS con el certificado fijado y no usa este constructor.
+
+Las 20 construcciones de clientes en `holidays.rs`, `weather.rs`, `image_generation.rs`, `mail_tools.rs`, `mail_accounts.rs`, `services/ai_service.rs`, `services/telegram_service.rs`, `services/finance_extraction.rs` y `services/finance_external.rs` pasan a `crate::http_client::client_builder()`. Dependencia nueva directa: `webpki-root-certs = "1"` (ya estaba en `Cargo.lock` como dependencia de `rustls-platform-verifier`).
+
+**Validaciones.** `cargo test -p notia-app --lib` 491 aprobados, con las pruebas nuevas de `http_client`: carga de todas las raíces, construcción del cliente con raíces propias, guardia que falla si aparece `Client::builder()` o `Client::new()` fuera de `http_client.rs` y `host_client.rs`, y su detector. La prueba de red `the_bundled_roots_complete_a_real_https_request` (`#[ignore]`, se corre con `--include-ignored`) completó una petición HTTPS real solo con las raíces incluidas. `cargo check -p notia-app --target aarch64-linux-android` (NDK 30.0.16248370) sin errores. APK release compilado en Linux e instalado en un Motorola Edge 70 Pro (Android 16) por ADB inalámbrico: con la app configurada como cliente, la copia sincronizó y Gimnasio abrió sin que el proceso se reiniciara (mismo PID desde el arranque, sin panic ni `Fatal signal` en `logcat`). **Pendiente:** confirmar Agenda, Finanzas e Inicio en el teléfono.
+
+**Compilar el APK en Linux (estado real).** Los scripts ya detectan `~/Android/Sdk` y el NDK. Para un checkout nuevo hacen falta, además del SDK (`platforms;android-36`, `build-tools;36.0.0`, `ndk;30.0.16248370`, `cmake;4.1.2`, que trae Ninja) y `rustup target add aarch64-linux-android`:
+- `npx tauri android init --ci` para generar `src-tauri/gen/android`, que git ignora salvo las fuentes Kotlin. Después hay que forzar `build.rs` (por ejemplo `touch src-tauri/build.rs`) para que agregue al `AndroidManifest.xml` los permisos (`RECORD_AUDIO`, `FOREGROUND_SERVICE*`, `POST_NOTIFICATIONS`, `USE_BIOMETRIC`) y el `ContinuityService`; si `build.rs` corrió antes de que existiera el manifiesto, el APK sale sin ellos. Verificar con `aapt2 dump permissions`.
+- Runtime whisper.cpp de Android: `scripts/build-whisper-runtime.sh` solo compila Linux; el equivalente Android es el CMake del `.ps1` con `-G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DGGML_CPU_ALL_VARIANTS=ON`, copiando a `resources/whisper/runtime/android-arm64-v8a` las `.so` `notia_whisper`/`notia_stt_*` sin variantes armv9.
+- sherpa-onnx 1.13.4 de Android: `jniLibs/arm64-v8a/*.so` de `sherpa-onnx-v1.13.4-android.tar.bz2` (release oficial) en `resources/speech/runtime/android-arm64-v8a`; sus SHA-256 coinciden con las del APK compilado en Windows.
+- Modelos Qwen3-TTS en `resources/qwen3-tts/models/qwen3-tts-0.6b-customvoice-q4_k_m`, verificados con los SHA-256 de `install-qwen3-tts-models.ps1`.
+- La firma usa `.secrets/android/notia-upload.jks` y `android-signing.properties`; si faltan, el script genera una clave nueva y Android rechaza actualizar un APK firmado con otra (hay que desinstalar). La clave de Linux y la de Windows hoy son distintas.
+- Node 26.13 aborta de forma intermitente en `vite build` (V8 `Check failed: !IsFreeSpaceOrFiller…`). Se evitó compilando `dist/` aparte y pasando `--config '{"build":{"beforeBuildCommand":""}}'`; conviene Node 24 LTS.
+
 ## Estado sincronizado de esta iteración: alta de bibliotecas en el backend
 
 **Problema.** Al agregar una biblioteca (en Linux, una carpeta copiada de Windows), el explorador mostraba error y la terminal registraba `library.switch_load … La biblioteca no está en el catálogo.`; tampoco aparecía el login del Owner. `handleLibraryAdded` (React) buscaba duplicados, agregaba la biblioteca al store y la seleccionaba; el catálogo se guardaba después, de forma asíncrona, desde `useLibraryCatalogPersistence`. El cambio de selección disparaba `library_open` y `app_auth_status` antes de que `backend_save_library_catalog` llegara al disco: el primero fallaba con «no está en el catálogo» y el segundo respondía `none`, así que no había login. No depende de la plataforma; en Linux se notó con una biblioteca nueva.
@@ -421,12 +442,265 @@ Linux de escritorio (y el servidor headless de Linux) usa el mismo motor de voz 
 - `tauri build` (AppImage/deb) con los recursos de Linux.
 - Linux sin `parec` (sin `libpulse`) ni driver Vulkan: debería caer en solo micrófono y en CPU.
 
+## Estado sincronizado de esta iteración: sincronización inmediata, conciliación y Android sin trabas
+
+Implementación de `informe.md` (relevamiento del 2026-11-12). Lo que sigue es el estado real; lo que no se hizo está en «Pendientes».
+
+### Comandos de la ventana por carriles (`host/command_lanes.rs`, `registry::command_lane`, `tauri_host::run_on_lane`)
+
+- **Antes:** todos los `Dispatch::Ready` corrían en un único hilo `notia-commands`. Un listado SAF o un comando lento frenaba a todos los demás («Cargando…» en Gimnasio, Finanzas o Agenda).
+- **Ahora:** cada comando cae en el carril de su módulo (`voice`, `finance`, `gym`, `health`, `routine`, `agenda`, `recipes`, `home`, `coldpass`, `ai_actions`, `ai_tasks`, `ai`, `images`, `users`, `host_sync`, `connection`, `auth`, `library`, `general`). Un carril es una cola con su hilo (`notia-cmd-<carril>`): sus comandos conservan el orden (notas, Task Manager y fragmentos de grabación comparten `library` y `voice`) y los carriles corren a la vez. Un carril sin trabajo durante 30 s termina su hilo y el próximo comando crea otro.
+- **Panic:** el despacho corre dentro de `catch_unwind`; un panic responde «La operación X falló de forma inesperada. Probá de nuevo.» en lugar de dejar la promesa colgada. Para que esto funcione en release, el perfil pasó de `panic = "abort"` a `panic = "unwind"` (`src-tauri/Cargo.toml`).
+- **Comandos lentos:** `command_lanes::timed` registra `[notia:perf] command <nombre> took N ms on lane <carril>` cuando un comando tarda 1,5 s o más. Nunca registra argumentos.
+- **Concurrencia:** el servidor del modo Host ya despachaba los pedidos de cada conexión en su propio hilo, así que los módulos ya convivían con comandos en paralelo.
+
+### SQLite: `migrate` una vez por archivo y proceso (`database::migrate`)
+
+- Cada comando sigue abriendo su conexión, pero `migrate` revisa el esquema completo (incluido `ensure_capture`, que compara la firma de columnas de todas las tablas) solo la primera vez por archivo y proceso. Después compara `PRAGMA schema_version` con el valor guardado tras la última migración: si coincide, solo configura la conexión (WAL, `synchronous`, `busy_timeout`, `foreign_keys`, hook del outbox).
+- Otro proceso que cambie el esquema cambia la cookie y vuelve a correr la migración completa. `forget_migrated` la invalida cuando la sincronización reemplaza el archivo (`build_database`).
+- **No hay pool de conexiones persistentes:** en Windows una conexión abierta impide renombrar o reemplazar la base y la carpeta de la biblioteca. Queda pendiente con un plan de cierre explícito.
+- Migración 35: tabla `_sync_conflicts` (ver «Conciliación»).
+
+### Arranque y ciclo de vida en Android
+
+- **Logger.** Android nunca llama a `main`: el logger se instalaba ahí y en el teléfono no se registraba nada. `diagnostics::init_logging` se llama desde `main` y desde `tauri_host::run` (punto de entrada móvil).
+- **Actividad recreada.** Android vuelve a ejecutar `run()` cada vez que recrea la actividad en el mismo proceso. `tauri::async_runtime::set` entraba en pánico la segunda vez; ahora corre una sola vez (`Once`). El `AppContext` es único por proceso (`APPLICATION: OnceLock`): una actividad recreada lo reutiliza con sus bases, cachés, modelos y sincronización, y no vuelve a llamar a `start_device_services`. Los puertos (`WebviewEvents`, `EmbeddedAssets`, `NativeDialogs`) leen la app de Tauri vigente (`CURRENT_TAURI`). Cada plugin Kotlin queda en una ranura por clase: al registrarse de nuevo, la ranura toma el handle nuevo y los estados que la aplicación guardó de la primera actividad llegan al plugin actual. `library_registry::init` carga los bindings una sola vez.
+- **Servicios que nunca corren en Android** (Telegram, WhatsApp, webhook, agente autónomo, Acciones IA, Tareas IA, Google Calendar, backups, publicación, espacios públicos): sus hooks ya no se registran en Android, así que no crean hilos.
+- **Precarga de voz:** en Android no se carga el modelo al arrancar; la interfaz lo prepara al abrir dictado o Meeting.
+- **Eventos del sistema** (`ContinuityPlugin.watchSystem` → canal → `mobile_continuity::system_event` → `app_lifecycle`):
+
+  | Evento Kotlin | Mensaje | Qué hace Rust |
+  |---|---|---|
+  | `NetworkCallback.onAvailable` | `{ type: "network", available: true }` | `host_client::wake`: chequea el host ya |
+  | `NetworkCallback.onLost` | `{ type: "network", available: false }` | El enlace pasa a «Sin conexión» sin esperar el timeout |
+  | `onResume` | `{ type: "foreground" }` | `wake` y una sincronización |
+  | `onPause` | `{ type: "background" }` | En un cliente, sincroniza lo pendiente bajo el servicio `dataSync` (`went_to_back`) |
+  | `onTrimMemory` / `onLowMemory` | `{ type: "trimMemory", level }` | Desde 15 suelta el modelo de voz ocioso; desde 40 la caché de rutas SAF; desde 60 las fuentes del grafo |
+
+  Requiere `ACCESS_NETWORK_STATE`, que `build.rs` agrega al manifiesto generado.
+- **«Mantener Notia activo en segundo plano»** (Configuraciones → General, solo Android): preferencia del dispositivo `background.keepRunning` (por defecto apagada). `ContinuityPlugin.setResident` ocupa una unidad de `activeWork` y deja el `ContinuityService` en primer plano con `START_STICKY` y el texto «Notia sigue activo para abrir al instante y sincronizar.». Se aplica al arrancar y al guardar la preferencia.
+- **WebView:** `setRendererPriorityPolicy(RENDERER_PRIORITY_IMPORTANT, waivedWhenNotVisible = true)` en `load`.
+- **SAF en paralelo** (`DirectoryPickerPlugin.kt`, `NotiaStorageThread`): `work` (un hilo) para escrituras, altas, renombres, borrados y la importación de la base; `reads` (tres hilos) para leer un archivo o una entrada; `listings` (dos hilos, prioridad menor) para listados de carpetas. Rust espera cada comando antes de mandar el siguiente de la misma operación, así que una lectura no adelanta a la escritura de la que depende.
+- **Prioridad de hilos** (`host::threads::lower_priority`): la sincronización de la copia y el hilo de sincronizar al salir corren con `nice` 10 en Linux y Android y `THREAD_PRIORITY_BELOW_NORMAL` en Windows. El reconocimiento en vivo conserva la prioridad normal.
+
+### Sincronización inmediata
+
+- **Señal de cambios** (`sync_signal.rs`): un contador por proceso que sube con cada fila que entra al outbox (hook `update_hook` registrado en `configure_connection`, solo inserciones y actualizaciones de `_sync_outbox`), con cada escritura SAF de Android (`mobile_directory_picker`) y con cada cambio de archivo que ve el vigilante de carpeta de escritorio (`notify`, sin la base ni sus WAL). El hilo de la sincronización se marca con `mute_this_thread`: lo que trae del host no cuenta como cambio propio.
+- **Copia → host:** el hilo `notia-local-changes` de cada enlace espera el contador, deja asentar una ráfaga de escrituras (1,2 s, como mucho 6 s) y lanza la sincronización si el enlace está en línea y con sesión. Sin host despierta el chequeo, como mucho cada 30 s.
+- **Host → copia** (long polling): `GET /api/sync/wait?after=N&holdMs=M` (con sesión) responde `{ revision }` cuando el contador del host difiere de `N`, o al cumplirse `M` ms (hasta 30 s). Sin `after` responde el contador actual. La primera llamada empieza a vigilar la carpeta de la biblioteca servida. El hilo `notia-host-changes` del cliente la repite con `holdMs=25000` y timeout de 40 s, y sincroniza cuando la revisión cambia (el contador vuelve a 0 si el host se reinicia: cualquier diferencia cuenta). Un host sin la ruta (404) deja el sondeo como antes.
+- **Monitor:** con el long polling activo, el chequeo de salud baja a cada 45 s y sincroniza solo al volver la conexión; sin él sigue cada 10 s. Sin host, la espera crece 4 → 8 → 16 → … → 120 s y vuelve a 4 s con `wake` (red disponible, app al frente, cambio local). La espera es un `Condvar`, no un bucle de 250 ms.
+- **Repetición:** `sync_in_background` con una pasada en curso marca `rerun` y la pasada se repite al terminar, en lugar de descartar el pedido.
+- **El host avisa a su ventana:** `host_sync_database_push` emite `notia:data-changed { tables }` (y los eventos de Finanzas, Agenda y Rutina si tocó sus tablas); `host_sync_write` y `host_sync_delete` emiten `notia-library-tree-changed`. Los tres cuentan en `sync_signal`, así que las demás copias se enteran.
+- **Vistas que releen** (`notia:data-changed`, `src/services/sync/syncedDataEvents.ts`): Gimnasio (`gym_`), Salud (`health_`), Recetas (`recipe`), Tareas IA (`ai_task`), Acciones IA (`ai_action`) e Inicio (cualquier tabla). Una lista de tablas vacía significa «desconocido» y relee todo. `ApplyReport` suma `tables` y `conflicts` (serializados con `#[serde(default)]`, compatibles con un host anterior).
+- **Manifiesto incremental:** el host vigila la carpeta de la biblioteca servida (`notify`) desde la primera copia que pregunta y guarda un diario de rutas cambiadas con su revisión (hasta 50.000; las escrituras de `host_sync_write` y `host_sync_delete` también entran). `host_sync_manifest` acepta `since: { epoch, revision }` y responde `revision` (la posición del diario al empezar a listar) y, si el diario puede responder, `scopes`: las rutas cambiadas (archivos o carpetas) y en `files` lo que hay bajo ellas ahora; lo demás bajo esas rutas ya no existe. El `epoch` es aleatorio por proceso: la revisión de otra ejecución del host pide todo. La copia usa el diario solo si la pasada anterior terminó sin fallas ni archivos salteados y tiene registro de archivos, y pide el manifiesto completo al menos cada 10 minutos (`FULL_MANIFEST_EVERY_MS`). Un vigilante que pierde eventos reinicia el diario. En la copia de escritorio, el mismo vigilante (`sync_signal::watch_folder`) detecta las escrituras propias; se detiene al cerrar la copia.
+- **Transferencias:** hasta cuatro archivos a la vez por pasada (`PARALLEL_TRANSFERS`, `FuturesOrdered`), con los resultados en orden. Dentro de cada sentido viajan primero los textos (`.md`, `.json`, `.yaml`, `.txt`, `.mmd`, `.csv`, `.canvas`, `.excalidraw`) y después imágenes y adjuntos.
+
+### Conciliación
+
+- **Archivos cambiados en los dos lados** (`mirror_sync::both_changed`, `host_mirror::reconcile`):
+  - **Texto con base:** la sincronización guarda en `app_data/mirror/<biblioteca>.base/<SHA-256 de la ruta>` el contenido que los dos lados tenían tras la última sincronización (textos UTF-8 de hasta 1 MB). Si los dos lados cambiaron, se mezclan por líneas (`text_merge::merge_texts`): las dos ediciones quedan y, donde tocaron las mismas líneas, las dos versiones quedan una después de la otra. El resultado se escribe en la copia y en el host.
+  - **Binario, texto grande o sin base:** gana el más nuevo, como antes, y la versión que pierde queda al lado como `nombre (conflicto del host AAAA-MM-DD HHMMSS).ext` o `… (conflicto de esta copia …)`. La próxima pasada la sube al host.
+  - Cada caso queda en `app_data/mirror/<biblioteca>.conflicts.json` (hasta 200) y `CopyStatus.conflicts` los cuenta.
+- **Filas** (`_sync_conflicts`, migración 35): `(id, table_name, entity_id, reason 'constraint'|'replaced', mine, theirs, at)`, hasta 500 por base, no viaja.
+  - `constraint`: una fila del otro lado que choca con un valor único de este. Antes se contaba en `failed` y se perdía en silencio.
+  - `replaced`: en la copia, un cambio propio todavía no enviado que un cambio más nuevo del host reemplazó. Se registra y sale del outbox (enviarlo después solo perdería).
+- **Relojes:** `/api/health` devuelve `now`. El cliente mide la diferencia con el medio del viaje (si tardó menos de 2 s) y la ignora por debajo de 2 s (`host_client::clock_offset_ms`). Se suma al `created_at` de lo que sube, se resta al de lo que baja, y se usa al comparar fechas de archivos (`mirror_sync::plan_with_clock`).
+- **Lista** (Configuraciones → General → «Conflictos de sincronización», `SyncConflictsSection`): `sync_conflicts { payload: { libraryId } }` → `{ items: [{ kind: 'file'|'row', id, title, detail, atMs }] }`; `sync_conflict_dismiss { payload: { libraryId, kind, id } }` lo descarta y devuelve la lista. La tarjeta no se muestra sin conflictos.
+
+### IA y módulos en Android sin host
+
+- **Tareas IA:** sus herramientas de escritura se ofrecen en cualquier dispositivo. En uno que no corre los servicios, `create_ai_task` guarda la tarea sin arrancarla y la nota del resultado lo dice. La computadora de servicios, en su vigilancia de esperas (cada 60 s), arranca toda tarea en planificación, ejecución o revisión que ningún runner suyo tenga (`adopt_arrived`), y detiene la que tiene si llegó cancelada desde otro dispositivo.
+- **Acciones IA:** crear, editar, pausar y borrar ya no dependían de Telegram. «Ejecutar ahora» y «Reintentar» en un dispositivo sin los servicios dejan la ejecución pendiente y sin `runner`; el reloj de la computadora de servicios la reclama (`UPDATE … WHERE runner IS NULL`) y la corre. Esas ejecuciones no se marcan interrumpidas por antigüedad. «Probar» sigue pidiendo Telegram en el mismo equipo.
+- **Puente IA de Android:** cada ronda con herramientas (`toolChat`) lleva un `callId`; al cancelarse o vencer, Rust llama a `cancelStreaming` con ese id y Kotlin corta la conexión. Sin red, el error dice «Sin conexión a internet: la IA la necesita para llegar a Ollama. El resto de Notia sigue funcionando.».
+- **Capacidades del dispositivo** (`device_capabilities`): `{ platform, telegram, whatsapp, webhook, backups, publication, terminal, browser, scripts, meetingFinalPass }`. Configuraciones oculta Telegram, WhatsApp, Webhook, Backups y Publicar según esa lista (mientras no llega, según la plataforma).
+
+### Diagnóstico
+
+- `diagnostics.rs`: el logger del proceso guarda en memoria las últimas 1500 líneas (advertencias y errores de todo, información de Notia), sin direcciones `content://` ni `file://` y cortadas a 600 caracteres. El panic hook escribe el panic en el registro y en `app_data/diagnostics/last-panic.txt`, que sobrevive al cierre.
+- `diagnostics_report` → `{ text, lines }`; `diagnostics_save { payload: { libraryId } }` → `{ path }` guarda `Diagnóstico/notia-<sistema>-<fecha>.txt` en la biblioteca (en una copia, llega al host con la sincronización). Los dos son solo locales.
+- Configuraciones → General → «Diagnóstico»: «Guardar en la biblioteca» y «Copiar».
+- Chip de estado en la barra lateral (`SyncStatusChip`): `client_status` → `{ kind, title, text } | null` y el evento `notia:client-status` en cada cambio (los mismos textos que la notificación de Android). En un host no se muestra. Tocarlo abre Configuraciones.
+- `callBackend` rechaza con `{ code: 'timeout', retryable: true }` las lecturas (vistas, tableros, listas, estados) que no responden en 30 s. Las escrituras, la IA, la voz y los selectores esperan lo que haga falta.
+
+### Segunda tanda (2026-11-13)
+
+- **Primera copia por etapas (C5).** Las bajadas de cada pasada se parten en esenciales (textos, `.notia/` y `.agent/`, `is_essential_path`) y el resto. Si la copia ya tiene la base y quedan imágenes o adjuntos por bajar, al terminar las esenciales se guarda el registro, se marca la copia lista (`mark_ready` escribe `current.json`) y se emite `notia:copy-sync`: la pantalla «Copiando la biblioteca» abre la copia (lee `copyReady` cada 2 s) mientras el resto sigue bajando en la misma pasada.
+- **Renombres como movimientos (D5).** `find_moves` compara, para cada lado, los archivos que desaparecieron de su ruta con los nuevos de ese mismo lado que el otro no tiene: mismo tamaño y misma fecha (un renombre las conserva), sin coincidencias ambiguas ni archivos vacíos.
+  - Renombrado en la copia: `host_sync_move { payload: { libraryId, from, to } }` → `{ path, size, modifiedMs }` renombra en el host (crea carpetas, borra las que quedan vacías, avisa a su ventana y a las copias). Si el host había editado el archivo viejo, su versión queda en la ruta nueva y la base registra el sello anterior, así la próxima pasada la baja. Responde `NotFound` si el archivo ya no está y `Conflict` si la ruta nueva existe; entonces viajan como borrado y archivo nuevo, como antes. La configuración de la biblioteca no se mueve.
+  - Renombrado en el host: la copia escribe sus bytes en la ruta nueva (con la edición local, si la había) y borra la vieja. Con edición local, la base de la copia queda en `{ size: 0, modifiedMs: 0 }` para que la próxima pasada la suba.
+  - La base de contenido para el merge (`.base/`) se mueve con el archivo. `CopyStatus.moved` los cuenta.
+- **Permiso SAF revocado (B4).** Un error de SAF con `SecurityException`, «Permission Denial» o «permiso … revocado» se convierte en `Forbidden` con `host_mirror::COPY_FOLDER_LOST` («Android ya no deja a Notia usar la carpeta de la copia. Elegila de nuevo en Configuraciones → General → «Elegir carpeta».»). La sincronización se detiene y `client_status` lo muestra como «Volvé a elegir la carpeta de la copia» en la notificación y el chip.
+- **Archivo de la copia que no se puede crear (Android).** Cualquier otro rechazo del proveedor al crear un archivo o carpeta de la copia corta la ronda con «No se pudo crear un archivo en la copia.» (la siguiente ronda reintenta) y deja en logcat `[notia:copy] SAF create failed` con la profundidad, el largo del nombre, la extensión y el motivo del proveedor, sin URIs (`redact_saf_uris`) ni rutas.
+- **Proveedor SAF sin fechas (B4).** Un archivo que el proveedor lista sin fecha toma la de su base si no cambió (`fill_unknown_times`): los textos con base guardada se comparan por contenido; los demás, por tamaño. Si cambió, toma la hora actual.
+- **Subida binaria (A4).** `PUT /api/sync/upload?libraryId=&path=&modifiedMs=` (sesión y `Origin` del host): el servidor lee solo los encabezados (`read_http_head`, hasta 64 KB) y pasa el cuerpo directo a un temporal junto al destino (`host_sync_upload`), sin base64 ni el tope de 32 MB de los demás pedidos; hasta 2 GiB (`MAX_SYNC_STREAM_BYTES`). La configuración pasa por `merge_client_config`. La copia sube con `host_client::upload_file` (cuerpo `bytes::Bytes` compartido sin copias, una renovación de sesión ante 401). Un host anterior sin la ruta (404/405) recibe la subida por `host_sync_write` en base64, como antes, hasta 24 MB.
+- **Merge por columnas (D2).** Migración 36: `_sync_outbox.base`, la fila como estaba antes del primer cambio no enviado. El trigger de actualización (`CAPTURE_VERSION = "b2"`; `ensure_capture` rehace los triggers) inserta la entrada nueva con la `base` de la anterior o con `OLD`, y después borra las anteriores. `OutboxEntry.base` viaja en el push.
+  - En el host, un cambio de una copia con base cuya fila también cambió desde esa base se mezcla (`merge_rows`): cada columna que cambió en un solo lado queda con ese cambio; si las dos la cambiaron distinto, se mezclan clave por clave cuando son objetos JSON (también JSON guardado como texto, como la sesión de Gimnasio en curso), y si no gana el lado más nuevo y queda un conflicto `replaced` con la versión perdida. La mezcla entra al feed como cambio del host, con hora posterior a los dos, así llega también a la copia que la envió.
+  - En la copia, un cambio más nuevo del host sobre una fila con actualización propia sin enviar se mezcla igual; la entrada del outbox pasa a ser la fila mezclada (con base = la del host y hora posterior) y sube en el próximo push.
+  - Si la mezcla da exactamente la fila de un lado, sigue la regla de siempre (gana el más nuevo).
+- **ColdPass y la sincronización.** La sesión desbloqueada guarda la bóveda sellada que leyó o escribió (`UnlockedVault.sealed`). Antes de guardar, borrar o importar, y en el guardado de la extensión de Chrome, se relee el archivo: si es otro (llegó de otro dispositivo), se descifra con la misma clave y reemplaza las credenciales en memoria (`refresh_from_file`). Antes, guardar con la sesión abierta pisaba la bóveda que había llegado. Comando nuevo `coldpass_refresh { payload: { libraryId } }` → `{ entries }`; `useColdPassSession` lo llama con cada `notia-library-tree-changed` mientras ColdPass está desbloqueado. El historial de chats ya se refrescaba: su lista se pide de nuevo cuando cambia el árbol.
+- **Manifiesto incremental también en la copia (A3).** En Windows y Linux, con la copia abierta su carpeta está vigilada; el vigilante anota en el diario también lo que escribe la sincronización (sin contarlo como cambio propio). Después de una pasada completa, `list_copy` toma del registro los archivos que el diario no menciona y solo lista lo que cambió; la lista completa se repite al menos cada 10 minutos (`full_listing_ms`) y cuando el diario no puede responder. `CopyRecord.local_revision` guarda la posición.
+- **Planificadores sin hilos dormidos (F4.8).** `async_runtime::every(nombre, primera, intervalo, tick)` corre el tick en el pool de bloqueo del runtime y espera con `tokio::time::sleep`; un tick que entra en pánico se registra y el siguiente corre. Lo usan el agente autónomo, Acciones IA, la limpieza de Tareas IA, Google Calendar, los supervisores de Telegram, WhatsApp y el webhook, y los backups. La vigilancia de esperas de Tareas IA siguió en su hilo hasta la quinta tanda. La guardia de hilos ahora ignora los módulos de prueba; la línea base quedó en 43 `thread::sleep(` y 60 `block_on(` (40 y 57 desde la quinta tanda).
+- **Rendimiento del frontend en el diagnóstico (F4.11).** Una medición de `performanceBaseline` de 800 ms o más y cada tarea larga del hilo principal de 300 ms o más (`PerformanceObserver` de tipo `longtask`, en Chromium de Android y WebView2) van al registro de Rust con `notia_log` nivel `warn`, sin datos privados: «Exportar diagnóstico» las incluye.
+- **Arranque de la ventana (F4.4, parcial).** `WindowApp` empieza a cargar el código de la app (o del cliente, según el último modo guardado en `localStorage`) al mismo tiempo que pide el modo a Rust, en lugar de después.
+
+### Tercera tanda (2026-11-13)
+
+- **«Probar» una Acción IA desde un dispositivo sin los servicios.** Migración 37: `ai_action_test_requests (run_id, prompt, when_label, created_at)`, que viaja con la sincronización. `ai_action_test` en ese dispositivo inserta la ejecución pendiente sin `runner` y el pedido; el reloj de la computadora de servicios lo reclama como las demás ejecuciones en cola, borra el pedido y la corre como prueba.
+- **Arranque en una respuesta (F4.4).** `app_bootstrap` (solo local) → `{ connection, catalog, auth }`: el modo del dispositivo, el catálogo de bibliotecas y el estado de inicio de sesión de la biblioteca elegida (este último solo en modo Host). `windowBootstrap.ts` lo pide una vez al montar la ventana y entrega cada parte una sola vez a su primer consumidor (`WindowApp`, `loadLibraryCatalog`, el primer chequeo de `AppAuthGate` si es de la biblioteca elegida); después todo va al backend como siempre. Tres viajes en serie pasan a uno. La foto local para pintar antes de esa respuesta llegó en la cuarta tanda.
+- **Conexiones SQLite reutilizadas (F4.1).** `database::LibraryConnection` envuelve la conexión que devuelven `open_library_connection`, `open_mobile_library_connection` y `open_user_data_connection` (con `Deref` a `Connection`). Al soltarse vuelve a un pool por archivo (hasta 3) si no quedó una transacción abierta; una conexión ociosa se cierra a los 20 s (tarea `database-pool` de `async_runtime::every`). `release_connections(archivo)` y `release_all_connections()` las cierran antes de reemplazar la base de la copia, al elegir otra biblioteca, al cerrar la copia y con poca memoria. `into_inner()` entrega la conexión a quien la guarda (`JournalStorage` y el adaptador de documentos en Android). No hay un hilo escritor único: con WAL, SQLite ya ordena a los escritores y `busy_timeout` es de 15 s.
+- **Volver a copiar la base por lotes (C3).** `sync_outbox::replace_all_in_batches`: vacía outbox y versiones en una transacción corta, aplica las filas del host en lotes de 500 (cada lote, una transacción) sin borrar antes, y en una última transacción corta borra las filas que el host no tiene, salvo las que este dispositivo cambió y no envió. La ventana nunca ve tablas vacías. La primera copia, que se arma en un archivo aparte, sigue con `replace_all` en una transacción.
+- **Segunda pasada de reuniones grabadas en Android (E2).** `meeting_second_pass.rs`:
+  - En el teléfono (solo en una copia, con «Mejorar las reuniones en la computadora» activa, preferencia `meetingSecondPass.onComputer`, encendida por defecto): al terminar una reunión, su WAV (16 kHz mono) se copia aparte y se escribe en la copia como `.notia/meeting-audio/<id>.wav` con `<id>.json` (`{ meetingId, language, expectedSpeakers, durationMs, createdAtMs, status: "pending" }`), y se sincroniza.
+  - En la computadora de servicios (cada 2 minutos, con el motor de voz libre y la segunda pasada instalada): reconoce el audio con el modelo en vivo para obtener las líneas, separa hablantes y transcribe cada ventana de nuevo con large-v3 (`speech_service::second_pass_transcript`). Escribe la nota «<nota de la reunión> (transcripción mejorada).md» junto a la nota guardada (o en `Reuniones/` si no se guardó), marca el pedido `done` con la ruta y borra el audio; si falla, `failed` con el motivo. La nota original nunca se reescribe.
+  - El audio viaja por la subida binaria. Para no cruzar el puente de Android con archivos enteros en Base64, `readFileBinary` lee por tramos (`offset`, `length`, `eof`) y `writeFile` acepta `append`: Rust lee y escribe los archivos SAF en partes de 4 MB.
+- **Diseño del grafo en un Web Worker (fase 8).** `graph/graphLayout.ts` (`d3-force`, ahora dependencia directa) calcula 160 pasos de las mismas fuerzas en `graphLayout.worker.ts`; `useGraphLayout` espera hasta 4 s y la vista arranca desde esas posiciones sin los 40 pasos de calentamiento en el hilo principal. Sin worker (pruebas, un WebView viejo) o si tarda, se dibuja como antes. Empieza con las fuerzas por defecto; las de la persona se aplican después. Finanzas usa `content-visibility: auto` en los grupos de movimientos. El Task Manager y el chat se sumaron en la cuarta tanda.
+- **Daemon de escritorio (fase 9).** `server/daemon.rs`:
+  - `notia --daemon [--data-dir] [--resource-dir]` corre la aplicación sin ventana con los datos de la ventana: hooks de arranque, servicios del dispositivo y `ServerKind::Local`, HTTP sin TLS solo en 127.0.0.1 en un puerto libre. `<datos>/daemon.json` (`{ port, token, pid }`, permisos 0600 en Linux) dice dónde escucha; se borra al terminar. `POST /api/daemon/stop` (con el token) lo detiene.
+  - `ServerKind::Local` acepta el token en `x-notia-token` o en el `token` de la query (archivos y eventos), responde CORS a cualquier origen (el token es la credencial), atiende todos los comandos del registro con la etiqueta de ventana `main` y `/api/capabilities` los lista todos (los selectores nativos, desde la cuarta tanda, por `daemon_dialogs`).
+  - La ventana (`tauri_host`, `daemon::window_link`): con «Mantener Notia activo en segundo plano» activo usa el daemon que corre o lanza uno (desacoplado: `setsid` en Linux, `DETACHED_PROCESS` en Windows) y espera hasta 10 s; con la opción apagada, detiene el que corra. Con daemon, la ventana no crea su backend ni toma la carpeta de datos, sus hooks no corren y `window_backend` devuelve `{ url, token }`; `daemonBackend.ts` instala el transporte remoto apuntado al daemon (`baseUrl`, `token`) antes de cualquier pedido. Si el daemon no arranca, la ventana trabaja sola como siempre.
+  - La CSP de producción suma `http://127.0.0.1:*` y `ws://127.0.0.1:*`.
+- **Voz en un proceso aparte (fase 9).** `speech_service::isolated`: la separación de hablantes y la segunda pasada (de una grabación, de un archivo y de las reuniones del teléfono) corren en `notia --worker diarize --job <archivo>` en Windows y Linux. El padre escribe el trabajo (WAV, líneas en vivo y los modelos ya verificados, para no volver a calcular su SHA-256, con `FINAL_PASS_OVERRIDE`), reenvía a la ventana los eventos de avance que el worker escribe en su salida (`event <json>`) y lee `result <json>` o `error <texto>`. Saltear la separación termina el worker. Si el worker termina sin resultado, la grabación conserva su texto en vivo y la app sigue; si no puede arrancar, se hace en el proceso como antes (`NOTIA_SPEECH_IN_PROCESS` lo fuerza). El dictado en vivo sigue en el proceso por latencia. En Android todo sigue en el proceso.
+
+### Cuarta tanda (2026-11-15)
+
+- **Selectores nativos con el daemon.** `server/daemon_dialogs.rs`: el daemon crea su aplicación con `RelayDialogs` como `DialogPort`. Cuando un comando pide una carpeta o un archivo (agregar una biblioteca, carpeta de backups, importar el CSV de ColdPass o el JSON de Google), emite `daemon-dialog` `{ id, kind: "folder" | "file", title, filters }` por el hub de eventos y espera la respuesta hasta 15 minutos (si la ventana se cerró, lo toma como cancelado). La ventana (`daemonBackend.ts`) muestra su selector nativo con el comando Tauri `window_pick` (asíncrono, `tauri_plugin_dialog`; nulo en Android) y responde `POST /api/daemon/dialog` `{ id, path }` con el token; `path` nulo es cancelar y solo se aceptan rutas absolutas. Título y filtros siguen en el comando Rust; la ventana solo dibuja el diálogo y abre cada pedido una vez aunque la reconexión lo repita. Se quitó `PICKER_COMMANDS`.
+- **Foto local del arranque (F4.4).** `windowBootstrap.ts` guarda la respuesta de `app_bootstrap` en `localStorage` (`notia.window.bootstrapSnapshot`) y `takeBootstrapSnapshot(parte)` la entrega una vez por arranque. `WindowApp` pinta el modo de la foto apenas sabe si hay daemon; `useLibraryCatalogPersistence` hidrata el catálogo de la foto (`lastShownLibraryCatalog`) sin guardarlo; `AppAuthGate` arranca con el estado de sesión de la foto. La respuesta real reemplaza todo (`ClientApp` toma el nuevo `initial`). Del estado de sesión solo se guarda el de una biblioteca sin contraseña (`state: "none"`), nunca el usuario ni la contraseña recordados: una biblioteca con contraseña siempre espera al backend. La foto es lo que se vio, no una fuente: el backend sigue decidiendo y validando. Incluye las rutas de las bibliotecas del catálogo, igual que el catálogo que versiones anteriores guardaban ahí.
+- **Task Manager y chat (fase 8).** Las tarjetas del Task Manager (también en el tablero publicado, que usa los mismos componentes) llevan `content-visibility: auto` con `contain-intrinsic-size: auto 96px`, salvo las que tienen algo abierto (`is-open`: popover, menú, renombre o subtareas) o se arrastran: la contención recortaría sus popovers y haría que sus menús `position: fixed` se ubiquen contra la tarjeta. En el chat, solo los mensajes terminados del historial (`notia-chat-message--history`, 160 px estimados); el plan, la confirmación con su vista previa (hoja fija en el teléfono) y la respuesta en curso quedan fuera. `ChatMarkdownMessage` pasa a `memo` y memoiza el parseo: mientras una respuesta llega, el historial no se vuelve a parsear en cada fragmento.
+- **Bundle por debajo de 15 MB (F4.5).** De 20 MB a 15,04 MB decimales (14,3 MiB); al inicio del informe eran 27,6 MB.
+  - Lucide entero (1.703 íconos, unos 430 KB) entraba porque `inkmath/view/iconEngine.ts` buscaba íconos por nombre en `icons` de `lucide-react`. Ahora tiene un mapa explícito de los 36 que usa InkMath; `vendor-lucide` exporta solo los usados.
+  - Los paquetes de iconify (fa, fa-solid, fa-brands, gcp, simple-icons: 6,4 MB como JavaScript) se publican comprimidos con gzip (2,5 MB) como assets `iconify-<paquete>-<hash>.gz`. El plugin `notia-iconify-packs` de `vite.config.ts` expone el módulo virtual `virtual:notia-iconify-packs` (`loadIconifyPack`): en el build hace `fetch` del asset (URL relativa al chunk, como pide el tablero publicado) y lo infla con `DecompressionStream('gzip')`; en desarrollo importa el paquete como antes. Lo usan `mermaidEngine` y la paleta de íconos (`DockPalettes`). Los servidores Rust lo sirven como `application/octet-stream`, que alcanza para `fetch`.
+  - Las fuentes de KaTeX quedan solo en woff2 (todas las WebView y navegadores de destino lo leen): un plugin PostCSS en `Once` quita `woff` y `ttf` de los `@font-face`, también los que llegan por el `@import` de Milkdown. Tiene que ser `Once` porque Vite reescribe las URLs en su propio `Once` antes de cualquier visitante por declaración.
+  - `build.target: es2022` no cambió el tamaño (2 KB) y no se dejó.
+
+### Quinta tanda (2026-11-15)
+
+- **Esperas sin hilo propio (F4.8).**
+  - El vínculo de una copia con su host (monitor, cambios del host por long polling y cambios locales) corre en tres tareas del runtime async en lugar de tres hilos por vínculo, también en Android. `HostClientState.wake` pasa a `AtomicBool` y `woken` a `tokio::sync::Notify`. `wait_for_wake(app, generación, espera, take)` registra la espera antes de mirar la marca, así un `wake` en el medio no se pierde. Con `take` consume el `wake` (monitor); sin él lo deja para el monitor.
+  - `sync_signal::changed(seen, timeout)` es la versión async de `wait_change`. `note_change` despierta a los dos: el long polling del host sigue con `wait_change` en el hilo de su conexión.
+  - La vigilancia de esperas de Tareas IA es una tarea async: duerme con `tokio::time::timeout_at` sobre un `Notify` (`notify_one` deja el permiso si no está esperando) y cada revisión corre en el pool de bloqueo.
+  - Las notas automáticas de Meeting miran cada segundo desde una tarea async (`notes_schedule_step` en el pool de bloqueo) en lugar de un hilo dormido durante toda la grabación.
+  - Siguen con espera activa los bucles `accept` no bloqueantes de los servidores de escritorio (API del host, espacios públicos, webhook; 100–150 ms). Pasarlos a `accept` bloqueante exige cambiar todas sus señales de parada. Android no los corre.
+- **Hilos de voz en los núcleos rápidos (F4.10).** `host::threads::performance_cores()` cuenta en Linux y Android los núcleos con `cpuinfo_max_freq` mayor que el del grupo más lento (los de eficiencia frenan un trabajo repartido) y en Windows usa `available_parallelism`. Whisper usa `min(núcleos rápidos, MAX_ASR_THREADS)`, la separación de hablantes `1..=4` (antes 2 fijos) y Qwen3-TTS `2..=8`. Con prioridad baja (`lower_priority`) quedan el reconocimiento en vivo (`notia-speech-asr`), la lectura de archivos (`notia-speech-file`), la precarga del modelo y el SHA-256 de los modelos, que corre en un hilo propio con `thread::scope` porque los hilos de comandos no deben quedar con la prioridad baja (Linux no deja volver a subirla). El proceso `notia --worker diarize` baja su prioridad completa (`lower_process_priority`: en Windows `BELOW_NORMAL_PRIORITY_CLASS`, en Linux los hilos nuevos heredan la del hilo principal).
+- **Markdown del chat en un Web Worker (F4.6).** El parser de `ChatMarkdownMessage` pasó a `chat/chatMarkdownBlocks.ts` (puro, sin React). `useMarkdownBlocks` parsea en el hilo principal los textos de menos de 4.000 caracteres. Los más largos van a `chatMarkdown.worker.ts`, con una caché de 64 textos. Mientras tanto queda a la vista el resultado anterior del mismo mensaje (una respuesta que sigue llegando) o, la primera vez, el texto plano (`notia-chat-markdown-pending`). Sin worker, o si falla, parsea en el hilo principal como antes. Lo usan el chat y las vistas previas de contenido reutilizable. La búsqueda del explorador ya corría en Rust (`backend_library_search`). La edición de Markdown sigue en Milkdown, en el hilo principal: ProseMirror necesita el DOM.
+- **WorkManager (B1), no se hace.** Si Android mató el proceso, Rust no está cargado: lo carga la actividad de Tauri, y la copia vive en la carpeta SAF, a la que solo se llega por los plugins de Tauri. Un worker no podría sincronizar sin el runtime fuera de la actividad, que es F3 etapa 2. Con el proceso vivo ya alcanzan `NetworkCallback`, la sincronización al salir y el servicio residente.
+
+### Sexta tanda (2026-11-16): backend de Android en su propio proceso (F3 etapa 2)
+
+Opcional y apagado por defecto: **Configuraciones → General → «Backend en un proceso aparte (experimental)»** (`background.separateProcess` de las preferencias del dispositivo, normalizado en `backend-core/device_preferences.rs`; la sección `background` se guarda entera, con `keepRunning`). Se aplica al volver a abrir Notia. Con la opción apagada el camino de siempre no cambia: `MainActivity` no enlaza nada y la ventana corre la aplicación.
+
+- **Procesos.**
+  - `NotiaBackendService` (`resources/backend-process/android/NotiaBackendProcess.kt`, declarado con `android:process=":notia_backend"` y `foregroundServiceType="microphone|dataSync"`) carga `libnotia_lib.so` y llama una vez a `nativeStart(context, dataDir)`.
+  - Rust (`src-tauri/src/android_backend.rs`) inicializa `ndk_context` con el contexto del servicio, como hace tao en la ventana. También instala la fábrica de canales y corre `server::android_process::serve` en un hilo.
+  - `serve` usa `daemon::serve_with`, el mismo arranque del daemon de escritorio: bloqueo de la carpeta de datos, `create_app`, hooks con su registrador nativo, `start_device_services`, `ApiServer` `ServerKind::Local` en 127.0.0.1 con token y `daemon.json`.
+  - En Android `create_app` no tiene hub de eventos, así que `serve_with` agrega uno (`TeeEvents`).
+- **Ventana.**
+  - `MainActivity` (ahora fuente en `resources/backend-process/android/MainActivity.kt`, copiada por `build.rs`) enlaza el servicio con `BIND_AUTO_CREATE | BIND_IMPORTANT` antes de crear la ventana. Así el proceso tiene la prioridad de la ventana mientras está abierta, y le avisa `onResume` y `onPause` por un `Messenger`.
+  - `host_plugin` llama a `daemon::android_window(data_dir)` y decide así:
+    - **El proceso responde** (`/api/health` con su `daemon.json`): la ventana guarda `DaemonWindow` y `window_backend` devuelve `{ url, token }`. El frontend instala el transporte remoto como con el daemon de escritorio.
+    - **El proceso no aparece:** pasados 8 s de gracia (el proceso toma el bloqueo apenas carga la librería), si el bloqueo de la carpeta está libre, la ventana lo toma y corre la aplicación. El proceso que llegue tarde no consigue el bloqueo y se cierra.
+    - **A los 15 s, sin respuesta y con el bloqueo tomado:** la ventana sigue igual y lo registra. SQLite mantiene las bases consistentes entre procesos.
+    - **Con la opción apagada y un proceso todavía vivo:** la ventana le pide `POST /api/daemon/stop`. El proceso termina (`NotiaBackendBridge.stopped` → `killProcess`) y la ventana corre la aplicación.
+- **Plugins nativos en el proceso del backend.** `android_process::registrar` les da a los hooks un `MobilePlugin` por clase. `JniCalls` llama a `NotiaBackendBridge.call(clase, comando, argsJson)`, que:
+  - corre el método `@Command` del plugin de siempre con un `Invoke` de Tauri armado ahí;
+  - espera su respuesta hasta 15 minutos;
+  - devuelve `{ ok, data | error }`.
+  - Los plugins (directorio SAF, base, IA, continuidad, permiso de voz) se construyen con `HeadlessActivity`: una `Activity` que nunca se muestra y responde con un contexto propio creado del contexto del servicio (`attachBaseContext`). En ese proceso solo usan lo que da cualquier contexto: `contentResolver`, notificaciones, `assets` y servicios del sistema.
+  - Los canales (`__CHANNEL__:<id>`, el formato de Tauri) los lee un deserializador Jackson propio y vuelven por `nativeChannelSend`.
+  - Las llamadas JNI usan un marco local por llamada, porque los hilos del pool quedan adjuntos a la JVM. Nada de URI, rutas ni contenido va al log.
+- **Lo que necesita pantalla lo hace la ventana.**
+  - `android_process::needs_window` define qué llamadas son: `BiometricPlugin` entero, `pickDirectoryTree`, `checkPermissions` y `requestPermissions` del permiso de voz, y `openUrl` y `copySecret` (Android solo deja escribir el portapapeles a la app al frente).
+  - `RelayDialogs::ask_native` las emite como `daemon-native` `{ id, plugin, command, payload }` y espera `POST /api/daemon/native` `{ id, result | error }`.
+  - `daemonBackend.ts` corre cada pedido una vez con el comando Tauri `window_native`, que usa los plugins que la ventana registró para eso (`WINDOW_PLUGINS`: continuidad, biometría, selector y permiso de voz; su `load` sigue ajustando las barras del sistema y la prioridad del WebView).
+- **Primer plano.** `ContinuityService` pasó a `open` y `ContinuityPlugin.foregroundService` indica qué servicio sostiene el primer plano. En el proceso del backend es `NotiaBackendService`, así `beginWork` y `setResident` protegen al proceso que hace el trabajo.
+- **Red.** `network_security_config.xml` permite texto plano solo hacia `127.0.0.1` en release; en debug sigue permitido como antes (servidor de desarrollo). `build.rs` agrega el atributo y el servicio al manifiesto generado, las reglas `proguard-notia-backend.pro` (JNI por nombre) y Jackson como `compileOnly`: Tauri ya lo incluye en el APK.
+- **Rust en Android.** El módulo `server` ahora compila en Android, que usa solo `android_process`, `daemon::serve_with` y `api` con token. `headless`, las rutas del navegador y de Meeting y el inicio de sesión del modo Host quedan fuera con `cfg` (en Android responden 404). `rcgen` pasa a dependencia también en Android, y `DataDirLock` también existe ahí.
+- **Límites que quedaban:** el permiso de notificaciones, el registro de la ventana, las imágenes y WorkManager se resolvieron en la séptima tanda.
+
+### Séptima tanda (2026-11-16): cierre de lo pendiente
+
+- **Sin ventana conectada, el relevo no espera.** `EventHub::has_subscribers` se consulta después de emitir. Si ninguna ventana escucha, `RelayDialogs::ask` y `ask_native` responden enseguida (cancelado o error) en lugar de esperar 15 minutos.
+- **Permiso de notificaciones desde la ventana.** `ContinuityPlugin.askNotifications` (comando nuevo) pide `POST_NOTIFICATIONS` una vez. `show_android_connection_status` lo llama antes de mostrar el estado, y lo repite mientras no haya una ventana que lo muestre. Con el backend aparte, la llamada va a la ventana (`needs_window`); en el modo de siempre la responde el mismo plugin.
+- **Registro de la ventana en el diagnóstico.**
+  - El comando Tauri `window_log` devuelve las líneas del proceso de la ventana solo si su backend está en otro proceso (daemon o `:notia_backend`); si no, una lista vacía.
+  - `diagnosticsService.ts` las envía como `windowLog` en `diagnostics_report` y `diagnostics_save`, y Rust (`diagnostics::recent_lines`, `ReportPayload`) las agrega como «Registro de la ventana». Rust las vuelve a limpiar (`scrub`) porque son entrada.
+- **Imágenes de la biblioteca en el modo aparte.** En el proceso del backend de Android, `/api/file` con una ruta que no es de escritorio lee el archivo con `android_saf::read_library_file_bytes` bajo el árbol SAF de la biblioteca elegida (`android_tree_uri` del catálogo). Es la misma resolución y validación de toda lectura SAF, con el mismo límite de tamaño. Nada fuera de ese árbol se sirve.
+- **WorkManager (B1).**
+  - `NotiaSyncWorker` corre cada 15 minutos con red, solo con «Backend en un proceso aparte» encendido. `MainActivity` lo programa o lo cancela con `BackendProcess.schedulePeriodicSync`.
+  - El worker enlaza `NotiaBackendService`, que arranca el backend si Android había cerrado el proceso, y le pide `SYNC` por el `Messenger`. El servicio llama a `nativeSyncOnce` en un hilo y responde `SYNC_DONE`.
+  - En Rust, `android_process::sync_once`:
+    - espera hasta 60 s a que la aplicación del proceso esté lista (`serve_with` ahora recibe `ready`);
+    - en una copia, despierta el vínculo y corre `host_mirror::sync` en un hilo silenciado (`sync_signal::mute_this_thread`) con prioridad baja;
+    - un host o un dispositivo sin host no tiene nada que hacer.
+  - El worker suelta el enlace al terminar o a los 9 minutos; si no terminó, pide reintento.
+  - Dependencia nueva: `androidx.work:work-runtime-ktx:2.10.0` (agregada por `build.rs`).
+- **Servidores sin espera activa (F4.8).**
+  - `server::stop::StopSignal` + `accept_until`: el servidor del host, el daemon, los espacios públicos y el webhook esperan en un `accept` bloqueante. `stop()` marca la señal y se conecta al propio puerto (127.0.0.1 o ::1 si escucha en todas las direcciones) para despertarlo; esa conexión no se atiende.
+  - Un `accept` que falla pausa 50 ms (antes giraba sin pausa).
+  - `ApiServer.stop`, `host_server`, `public_spaces` y `webhooks` usan la señal; las pruebas que detienen servidores reales llaman `stop()`.
+  - Guardia de hilos: 38 `thread::sleep(` (antes 40).
+- **Núcleos rápidos en Windows (F4.10).** `performance_cores` lee la clase de eficiencia de cada procesador lógico con `GetSystemCpuSetInformation` (feature `Win32_System_SystemInformation`, que ya estaba): en los Intel híbridos solo cuentan los P-cores. `cpu_set_efficiency_classes` lee la lista por tamaño de entrada y tiene prueba con datos armados. La llamada a Windows no se compiló en esta PC (no hay SDK de Windows).
+
+### Bundle (tercera tanda)
+
+- Los paquetes de íconos de iconify (6,2 MB) ya se cargaban solo con el editor de Mermaid, pero en un único chunk. En la tercera tanda cada paquete pasó a ser su chunk; en la cuarta, assets comprimidos. El worker del grafo es un chunk de 14 KB.
+
+### Validaciones
+
+| Validación | Resultado |
+|---|---|
+| `cargo test -p notia-app --lib` | 525 aprobados, 11 ignorados |
+| `cargo test -p notia-backend-core` | 818 aprobados; falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba |
+| `cargo check --target aarch64-linux-android -p notia` | Sin errores |
+| APK debug (`npm run build:android:debug`) | Compiló `builds/android/notia-debug.apk` con el Kotlin nuevo (lectura y escritura SAF por partes). No se instaló: está firmado con otra clave que la versión instalada |
+| `notia --worker diarize` con los modelos reales y `jfk.wav` | Reconoció las líneas, separó hablantes y devolvió el texto de la segunda pasada con large-v3; un trabajo inválido responde `error …` con salida 2 |
+| `npx tsc -b`, ESLint de lo tocado, `npx vite build` | Sin errores |
+| `npx vitest run` | 728 aprobados; 10 fallidos en 8 archivos, los mismos que en el commit base (`localStorage` indefinido en Node 26 y otros previos) |
+| Cuarta tanda: `cargo test -p notia-app --lib` | 528 aprobados, 11 ignorados |
+| Cuarta tanda: `cargo check --target aarch64-linux-android -p notia` y `cargo check -p notia` | Sin errores ni advertencias nuevas. Sin cambios de Kotlin: no hizo falta otro APK |
+| Cuarta tanda: `npx tsc -b`, ESLint de lo tocado, `npx vite build` | Sin errores; `dist` 15.041.485 bytes. ESLint marca dos errores previos en `MermaidStage.tsx` y `MermaidCodePane.tsx`, que no se tocaron |
+| Cuarta tanda: `npx vitest run` | 731 aprobados; los mismos 10 fallidos en 8 archivos previos |
+| Quinta tanda: `cargo test -p notia-app --lib` | 530 aprobados, 11 ignorados |
+| Quinta tanda: `cargo check -p notia` y `cargo check --target aarch64-linux-android -p notia` | Sin errores ni advertencias nuevas. Sin cambios de Kotlin |
+| Quinta tanda: `npx tsc -b`, ESLint de lo tocado, `npx vite build` | Sin errores; `dist` 15,05 MB con `chatMarkdown.worker` de 3,4 KB |
+| Quinta tanda: `npx vitest run` | 732 aprobados; los mismos 10 fallidos en 8 archivos previos |
+| Sexta tanda: `cargo test -p notia-app --lib` y `cargo test -p notia-backend-core device_preferences` | 532 aprobados, 11 ignorados; preferencias 3/3 |
+| Sexta tanda: `cargo check -p notia` y `cargo check --target aarch64-linux-android -p notia` | Sin errores ni advertencias nuevas (57 y 54, las de antes) |
+| Sexta tanda: APK debug (`npm run build:android:debug`) | Compiló con el Kotlin nuevo, el manifiesto con `:notia_backend` y la configuración de red. `libnotia_lib.so` exporta `NotiaBackendService_nativeStart` y `NotiaBackendBridge_nativeChannelSend`. No se instaló: está firmado con otra clave |
+| Sexta tanda: `npx tsc -b`, ESLint de lo tocado, `npx vitest run` | Sin errores; 734 aprobados y los mismos 10 fallidos previos |
+| Séptima tanda: `cargo test -p notia-app --lib` | 535 aprobados, 11 ignorados |
+| Séptima tanda: `cargo check -p notia` y `cargo check --target aarch64-linux-android -p notia` | Sin errores ni advertencias nuevas. Windows no se compiló en esta PC |
+| Séptima tanda: APK debug | Compiló con WorkManager (`work-runtime-ktx` 2.10.0), `NotiaSyncWorker` y `askNotifications`; la librería exporta `nativeStart`, `nativeChannelSend` y `nativeSyncOnce`. No se instaló |
+| Séptima tanda: `npx tsc -b`, ESLint de lo tocado, `npx vitest run` | Sin errores; 735 aprobados y los mismos 10 fallidos previos |
+
+Pruebas nuevas de la séptima tanda: `a_stop_wakes_the_waiting_accept_and_no_connection_is_served_after_it`, `windows_cpu_sets_tell_the_efficiency_class`, `the_window_log_joins_the_report_without_private_addresses`, la espera sin ventana en `the_window_runs_the_native_call_the_backend_asked_for` y `diagnosticsService.test.ts`. La guardia de hilos permite el `block_on` de `android_process::sync_once` (un hilo por sincronización periódica). Pruebas nuevas de la sexta tanda: `the_window_runs_the_native_call_the_backend_asked_for`, `storage_runs_here_and_the_screen_asks_the_window`, la preferencia `separateProcess` en `the_window_reads_whether_to_keep_running` y `daemonBackend.test.ts` (relevo de llamadas nativas, una vez por id, con token). Pruebas nuevas de la quinta tanda: `the_efficiency_cores_are_left_out`, `an_async_waiter_learns_of_a_change_without_a_thread_of_its_own` y `useMarkdownBlocks.test.ts`; el long polling contra un host real y la vigilancia de esperas siguen pasando con las tareas async. Pruebas nuevas de la cuarta tanda: `the_window_answers_the_picker_the_daemon_asked_for`, `a_cancelled_picker_and_a_relative_path_give_nothing`, `without_a_window_the_picker_is_cancelled`, la foto del arranque en `windowBootstrap.test.ts` (sin contraseñas; sesión solo sin contraseña) y `useLibraryCatalogPersistence.test.tsx` (pinta la foto y toma la del backend sin guardar). Pruebas nuevas de la tercera tanda: `connections_are_reused_until_released`, `copying_again_in_batches_keeps_the_host_rows_and_the_unsent_ones`, `a_daemon_answers_its_window_with_the_token_only` (daemon real en loopback), `the_window_reads_whether_to_keep_running`, `the_improved_note_names_each_speaker_in_order`, `only_plain_meeting_ids_name_files`, `windowBootstrap.test.ts` y `graphLayout.test.ts`. Pruebas de las tandas anteriores: `after_a_complete_pass_the_host_sends_only_what_changed`, `a_rename_on_either_side_keeps_the_edit_the_other_side_made`, `notes_configuration_and_agent_files_open_a_copy_first`, `a_lost_copy_folder_asks_to_choose_it_again`, `columns_changed_on_each_side_are_both_kept`, `json_columns_merge_key_by_key`, `a_vault_changed_on_another_device_is_read_again_before_saving`, `a_scheduler_ticks_again_and_survives_a_panic`, `a_blocking_task_may_block_on_the_runtime`, la guardia de hilos, los carriles, `commands_of_one_module_share_a_lane`, `a_file_is_checked_in_full_once_and_again_when_its_schema_changes`, `a_row_entering_the_outbox_wakes_the_waiter`, el long polling contra un host real, `edits_on_both_sides_are_merged_and_a_binary_keeps_a_conflict_copy`, `an_unsent_change_replaced_by_a_newer_one_is_kept_as_a_conflict`, `a_late_clock_does_not_lose_a_newer_edit`, el mensaje sin red de `backend_ollama`, `lines_never_keep_private_addresses`, y en Vitest el timeout de `callBackend`, `subscribeToSyncedTables`, `DiagnosticsSection` y `SyncConflictsSection`.
+
+### Pendientes
+
+- **Probar en equipos reales** todo lo de esta iteración (pruebas manuales al final, por pedido).
+- **Compilar en Windows** la lectura de núcleos (`windows_efficiency_classes`) y probarla en un Intel híbrido.
+- **Probar a mano** en la séptima tanda:
+  - **Android:** con la opción encendida y la app cerrada, que la sincronización periódica llegue (WorkManager, unos 15 minutos con red); el pedido de permiso de notificaciones; «Exportar diagnóstico» con las dos secciones; imágenes en notas.
+  - **Windows y Linux:** que el servidor del host, los espacios públicos y el webhook se detengan y se vuelvan a abrir al cambiar el puerto o apagarlos.
+- **Probar a mano** en la sexta tanda, en el teléfono y con la opción encendida:
+  - que abra con el backend aparte (en el log, `the window works with the backend process`);
+  - elegir una biblioteca con el selector de carpeta;
+  - desbloquear ColdPass con la huella y copiar un secreto;
+  - dictado y Meeting (permiso de micrófono y primer plano `microphone`);
+  - el chat con IA local (canal de streaming);
+  - la sincronización al salir y al volver;
+  - rotar la pantalla y volver desde Recientes con una transcripción en curso;
+  - imágenes de la biblioteca en notas;
+  - apagar la opción y reabrir (el proceso se cierra).
+  - Con la opción apagada, que todo siga como antes.
+- **Probar a mano** en la quinta tanda: en Android, el estado del vínculo con el host (al volver la red, al volver al frente y sin host), la sincronización inmediata de un cambio local, el dictado en vivo y Meeting con sus notas automáticas, y un chat con respuestas largas; en Windows y Linux, la separación de hablantes con el worker.
+- **Probar a mano** en la cuarta tanda: los cuatro selectores con el daemon en Windows y Linux (y cancelar), el primer frame con la foto en Android y Windows, arrastrar tarjetas y abrir sus menús en columnas largas (app y tablero publicado), el auto-scroll del chat con historiales largos, y la paleta de íconos de Mermaid y un diagrama con íconos en el build.
+
 ## Estado sincronizado de esta iteración: rediseño del shell
 
 Cambio solo de interfaz (Windows, Android y navegador); no toca comandos ni contratos del backend. Sigue el lienzo de diseño «Notia · Rediseño del sidebar», que es indicativo: el rail conserva todos los módulos reales.
 
 - **Disposición**: `NotiaMenu` arma `.notia-workspace` como fila `[NotiaSidebar][.notia-main-column][NotiaRightPanel]`. El rail y el Explorador ocupan todo el alto; `WindowTitleBar` (pestañas y controles) vive dentro de `.notia-main-column`, encima del contenido. El arrastre de ventana sale de los espacios libres de esa barra.
-- **Rail** (`IconRail`): botón **Explorador** (alterna `isSidebarOpen`, `aria-pressed`), los módulos de `LEFT_RAIL_GROUPS` (tres grupos con separador; `meeting` se filtra cuando el backend no soporta `start_speech_session`), y al pie **Ayuda** y **Configuración**. El módulo activo sale de `selectActiveRailActionId`, que ahora también reconoce Multichat. Tooltip CSS por `data-tip` solo con puntero fino y alto ≥ 641 px; en ventanas más bajas el rail se desplaza.
+- **Rail** (`IconRail`): botón **Explorador** (alterna `isSidebarOpen`, `aria-pressed`), los módulos de `LEFT_RAIL_GROUPS` (tres grupos con separador; `meeting` se filtra cuando el backend no soporta `start_speech_session`), y al pie **Ayuda** y **Configuración**. El módulo activo sale de `selectActiveRailActionId`, que ahora también reconoce Multichat. Tooltip CSS por `data-tip` solo con puntero fino y alto ≥ 641 px. En ventanas más bajas y en pantallas táctiles (`pointer: coarse`, botones de 40 px: en una tableta Android horizontal los módulos no entraban) el rail se desplaza con una barra fina, y la marca del módulo activo queda dentro del rail para que el desplazamiento no la recorte.
 - **Explorador** (`NotiaSidebar`): encabezado «Archivos» con `TOP_TOOLBAR_ACTIONS` (nueva nota, diagrama, carpeta, colapsar, expandir), `ExplorerSearch` siempre visible (escribe `searchQuery`; `Esc` limpia) y `WorkspaceFooter` con el selector de librería. `isSearchMenuOpen` pasó a ser una solicitud de foco: `headerActionClick('search')` abre el panel y enfoca la búsqueda, que luego baja la bandera. Se retiraron el popup de búsqueda, `EXPLORER_HEADER_ACTIONS`, la acción de contexto `closeSearchMenu`, `selectActiveHeaderAction` y el componente sin uso `TopToolbar`.
 - **Árbol** (`FileTree`): filas de 28 px (36 px con puntero grueso, igual que la lista virtual), sangría de 16 px por nivel con una guía de 1 px por ancestro (`treeRowStyle`), íconos en muted, fila activa en teal suave y carpetas ocultas (`.x`) en itálica.
 - **Crear desde cualquier lado**: `explorerToolClick` abre el Explorador antes de crear, porque la fila de nombre pendiente vive en el árbol.
@@ -533,7 +807,7 @@ Los 15 fallos de `notia-app` y los 5 de `notia-backend-core` se corrigieron. Cad
 
   Con un `gcc` del sistema alcanza con el paso 4.
 
-- **Ventana en Linux (`app`)**: `src-tauri/tauri.linux.conf.json` reemplaza `bundle.resources` de `tauri.conf.json` solo en Linux (Tauri lo fusiona por plataforma; los arrays se reemplazan, no se combinan). Cambia los runtimes `windows-x86_64` de Whisper y Stable Diffusion por `resources/whisper/runtime/linux-x86_64/` y conserva `whisper-large-v3/`; sin el override, `tauri-build` falla porque los globs de Windows no encuentran archivos. `build.rs` sigue exigiendo Whisper turbo, Silero VAD y los modelos de diarización (Git LFS). Requisitos en Arch/CachyOS: `webkit2gtk-4.1`, `libayatana-appindicator`, `cmake`, `git-lfs`, `vulkan-headers`, `spirv-headers`, `shaderc` y `libpulse`. Validado en CachyOS: `cargo build` y `npm run dev:tauri` arrancan la ventana sin errores; no se probaron las funciones en esa ventana ni el empaquetado (`tauri build`).
+- **Ventana en Linux (`app`)**: `src-tauri/tauri.linux.conf.json` reemplaza `bundle.resources` de `tauri.conf.json` solo en Linux (Tauri lo fusiona por plataforma; los arrays se reemplazan, no se combinan). Cambia los runtimes `windows-x86_64` de Whisper y Stable Diffusion por `resources/whisper/runtime/linux-x86_64/` y conserva `whisper-large-v3/`; sin el override, `tauri-build` falla porque los globs de Windows no encuentran archivos. `build.rs` sigue exigiendo Whisper turbo, Silero VAD y los modelos de diarización (Git LFS). Requisitos en Arch/CachyOS: `webkit2gtk-4.1`, `libayatana-appindicator`, `cmake`, `git-lfs`, `vulkan-headers`, `spirv-headers`, `shaderc`, `libpulse` y, para reproducir video, `gst-plugins-base`, `gst-plugins-good` y `gst-libav`. WebKitGTK 2.54 aborta el `WebKitWebProcess` (`WTFCrashWithInfo` en `MediaPlayerPrivateGStreamer::createAudioSink`) al crear el reproductor de cualquier `<video>` si no hay `autoaudiosink`/`pulsesink`, aunque el video esté silenciado; la ventana queda congelada hasta reiniciar Notia. Se vio en la ficha de Gimnasio («Cómo se hace»), que reproduce el MP4 de demostración; `qtdemux` (también de `gst-plugins-good`) es el que abre esos MP4. Validado en CachyOS: `cargo build` y `npm run dev:tauri` arrancan la ventana sin errores; no se probaron las funciones en esa ventana ni el empaquetado (`tauri build`).
 
 ### Validaciones ejecutadas
 
@@ -872,9 +1146,9 @@ La fase 2 del plan de separación sacó la aplicación del crate de Tauri. `src-
 |---|---|---|
 | `notia-backend-core` | `src-tauri/backend-core` | Dominio puro (sin cambios). |
 | `notia-app` | `src-tauri/app` | Casos de uso, estado de los servicios, adaptadores de plataforma (filesystem desktop y SAF, SQLite, voz, IA, Telegram, publicación) y el registro de comandos. No depende de Tauri. |
-| `notia` (host Tauri) | `src-tauri/src` | Solo `lib.rs`, `main.rs` y `windows_tray.rs`: construye la aplicación, enruta los comandos del WebView y conserva lo propio de la ventana. |
+| `notia` (host Tauri) | `src-tauri/src` | Solo `lib.rs`, `main.rs` y `desktop_tray.rs`: construye la aplicación, enruta los comandos del WebView y conserva lo propio de la ventana. |
 
-Todos los módulos de `src-tauri/src` pasaron sin cambios de lógica a `src-tauri/app/src`, salvo `lib.rs`, `main.rs` y `windows_tray.rs`. Las rutas citadas más abajo en este documento se actualizaron a la nueva ubicación.
+Todos los módulos de `src-tauri/src` pasaron sin cambios de lógica a `src-tauri/app/src`, salvo `lib.rs`, `main.rs` y `windows_tray.rs` (hoy `desktop_tray.rs`). Las rutas citadas más abajo en este documento se actualizaron a la nueva ubicación.
 
 ### Capa host de `notia-app` (`app/src/host`)
 
@@ -926,7 +1200,7 @@ Los módulos se escribieron contra la API de Tauri. Para moverlos sin reescribir
 - Cada gancho de arranque se registra como un plugin de Tauri con su mismo nombre, así cada plugin Kotlin queda bajo el nombre que ya usaba (`notia-ai`, `notia-continuity`, `notia-library-database`, `notia-speech-permission`, etc.).
 - El `invoke_handler` pasa cada llamada del WebView a `registry::dispatch`, y responde al instante o con `respond_async`.
   - Si la aplicación no tiene el comando, lo resuelven los comandos propios de la ventana: `notia_log`, `window_control`, `exit_application`, `start_window_dragging` y `start_window_dragging_with_restore`.
-- La bandeja de Windows sigue en `windows_tray.rs`.
+- La bandeja de Windows y Linux está en `desktop_tray.rs`.
 
 Para el frontend no cambió nada: los nombres de comandos, los argumentos, los eventos y los errores son los mismos.
 
@@ -1433,7 +1707,7 @@ Esta iteración implementa las Fases 0 a 11 del plan de migración: el runtime d
 ### Agente y chat
 
 - **Ejecución:** en Windows y Android todo chat con agente se ejecuta con `run_backend_request` (sobres `Run`/`Resume`); `runNotiaChatReply` rechaza ejecutar tools en el WebView. Una operación pausada devuelve una `PendingInteraction` (aclaración, confirmación o plan) y se reanuda con un `ResumeDecision`. `chatScopedAgentRuntime.ts`, los motores TypeScript de tools y sus pruebas se eliminaron.
-- **Workspace `.agent`:** `agent_workspace.rs` y `backend-core/src/agent_workspace.rs` crean carpetas, reglas, memoria, pensamientos (`thoughts.md`), biografía (`biography.md`), forma de hablar (`talk.md`) y personas (`people.md`), sincronizan `default.md` y listan prompts desde el inventario. Las reglas se escriben dentro del bloque de reglas de IA; la memoria admite hasta 1.000 ítems y 150.000 caracteres (desde el 2026-09-27, antes 100 y 30.000) y, al llenarse, el modelo la reescribe (ver «Agente autónomo y pensamientos del agente»). Comandos vigentes: `backend_agent_prompts`, `backend_select_agent_prompt` y `backend_save_agent_memories`. (Actualizado el 2026-09-27: la migración de la memoria heredada y los demás comandos que listaba esta línea ya no existen.)
+- **Workspace `.agent`:** `agent_workspace.rs` y `backend-core/src/agent_workspace.rs` crean carpetas, reglas, memoria, pensamientos (`thoughts.md`), biografía (`biography.md`), forma de hablar (`talk.md`), personas (`people.md`) y palabras de la transcripción (`words.md`, ver «Palabras de la transcripción» del 2026-11-17), sincronizan `default.md` y listan prompts desde el inventario. Las reglas se escriben dentro del bloque de reglas de IA; la memoria admite hasta 1.000 ítems y 150.000 caracteres (desde el 2026-09-27, antes 100 y 30.000) y, al llenarse, el modelo la reescribe (ver «Agente autónomo y pensamientos del agente»). Comandos vigentes: `backend_agent_prompts`, `backend_select_agent_prompt` y `backend_save_agent_memories`. (Actualizado el 2026-09-27: la migración de la memoria heredada y los demás comandos que listaba esta línea ya no existen.)
 - **Historial de chats:** `chat_history.rs` y `backend-core/src/chat_history.rs` parsean y serializan el documento del chat, agregan mensajes (con reescritura completa si el append falla por una edición externa) y generan previews de imágenes. Comandos: `backend_ensure_chat_structure`, `backend_create_chat`, `backend_load_chat`, `backend_save_chat`, `backend_append_chat`, `backend_chat_image_previews`, `backend_classify_chat_file`. (`backend_ensure_chat_structure` y `backend_append_chat` se retiraron en «Chat IA en Rust».)
 - **Adjuntos:** `backend-core/src/chat_attachments.rs` clasifica y valida los adjuntos y compone el mensaje para el modelo; `BackendMessage.attachments` forma parte del contrato. El WebView sigue rasterizando PDFs con pdf.js porque Rust no tiene renderizador PDF.
 - **Título y aprendizaje:** `backend_title_chat` y `backend_learn_from_turn` (`agent_knowledge.rs`) generan el título del chat y las memorias de un turno. (Desde «Chat IA en Rust» los programa el turno de `ai_chat.rs` y ya no son comandos. Desde el 2026-09-24 el turno solo titula el chat: la extracción de memorias en segundo plano se retiró y la memoria queda en manos del motor global.)
@@ -2621,7 +2895,7 @@ Notia es una aplicación de gestión de conocimiento **local-first** construida 
 | Graph View | react-force-graph-2d (`ForceGraph2D`) | ^1.29.1 |
 | Backend | Rust | Edition 2021 |
 | Serialización Rust | Serde + serde_json | ^1 |
-| HTTP Client Rust | reqwest | 0.13.2 |
+| HTTP Client Rust | reqwest (clientes de internet vía `http_client::client_builder`; raíces `webpki-root-certs` en Android) | 0.13.2 |
 | Async Runtime Rust | Tokio | ^1 |
 | Bluetooth LE Rust | btleplug | 0.11.7 |
 | File Watcher Rust | notify | 6.1.1 |
@@ -2732,7 +3006,7 @@ No se ejecutaron Vitest, la suite Rust, el empaquetado release ni un ciclo compl
 4. **Redux Toolkit para estado global**: 5 slices (`ui`, `preferences`, `library`, `documents`, `explorer`) con persistencia de preferencias en `localStorage` dentro de los propios reducers.
 5. **Registro único de comandos**: los comandos de `notia-app` son funciones delgadas que validan y delegan a casos de uso y a `notia-backend-core`. Se enrutan desde `registry.rs` (`dispatch`), al que llegan la ventana (`app_invoke`) y el servidor headless (`/api/invoke`). No hay `#[tauri::command]` para comandos de la aplicación.
 6. **Filesystem module auto-contenido**: el módulo `src-tauri/app/src/filesystem/` tiene su propia capa de commands → desktop/android_saf → helpers/validation/types, facilitando el mantenimiento multiplataforma.
-7. **SQLite por librería**: al cargar una librería se inicializa de forma idempotente `.notia/notia.db`. En desktop se abre directamente con SQLite compilado dentro del binario mediante `rusqlite`; en Android, `resources/database/android/LibraryDatabasePlugin.kt` se copia durante el build (sin editar `gen`) y mantiene una copia privada temporal sincronizada por SAF después de cada mutación. La pérdida de URI o revocación de permisos produce un error recuperable. Las versiones se mantienen en `notia_schema_migrations`; v2–v13 incorporan cuentas, categorías, movimientos, evidencias, compras/productos/precios, sueldos, ahorro, inversiones, huellas de deduplicación, cuotas, el catálogo inicial de diez categorías de gasto, su restauración para bases vaciadas y la evidencia de firma de recibos salariales; v15 incorpora usuarios/roles, v16 sus contextos permitidos, v17 el actor estable de biblioteca en registros financieros, v18 servicios mensuales y auditoría, v19 referencias de origen, contenido fuente bruto e índices de unicidad/consulta, y v20 el historial idempotente de reparaciones de relaciones. Las migraciones son transaccionales e idempotentes.
+7. **SQLite por librería**: al cargar una librería se inicializa de forma idempotente `.notia/notia.db`. En desktop se abre directamente con SQLite compilado dentro del binario mediante `rusqlite`; en Android la base vive de forma permanente en el almacenamiento privado de la app (`app_data/library-databases/<sha256 de la URI>/notia.db`) y Rust la abre directamente: `resources/database/android/LibraryDatabasePlugin.kt` (copiado durante el build, sin editar `gen`) solo importa una vez la base vieja de la carpeta SAF. Toda conexión usa `journal_mode = WAL`, `synchronous = NORMAL` y `busy_timeout = 5000` (`database::configure_connection`). La pérdida de URI o revocación de permisos produce un error recuperable. Las versiones se mantienen en `notia_schema_migrations`; v2–v13 incorporan cuentas, categorías, movimientos, evidencias, compras/productos/precios, sueldos, ahorro, inversiones, huellas de deduplicación, cuotas, el catálogo inicial de diez categorías de gasto, su restauración para bases vaciadas y la evidencia de firma de recibos salariales; v15 incorpora usuarios/roles, v16 sus contextos permitidos, v17 el actor estable de biblioteca en registros financieros, v18 servicios mensuales y auditoría, v19 referencias de origen, contenido fuente bruto e índices de unicidad/consulta, v20 el historial idempotente de reparaciones de relaciones y v34 la captura de cambios para sincronizar (`_sync_outbox`, `_sync_versions`, `_sync_state`). Las migraciones son transaccionales e idempotentes.
 
 8. **Plataforma condicional**: `#[cfg(...)]` en Rust provee alternativas en plataformas no soportadas, sin dejar un comando sin implementación. En TypeScript, `backendPlatform()` y `backendSupports()` deciden qué funciones del backend se muestran; `getRuntimeDevice()` decide solo el diseño.
 
@@ -5622,7 +5896,7 @@ Las preferencias del dispositivo (publicación de Task Manager y voz) y la selec
 - **Bundle splitting y precarga selectiva (5.1/5.6)**: `vite.config.ts` reserva chunks manuales para UI compartida (`vendor-mui`, `vendor-lucide`, `vendor-monaco` y `vendor-iconify-packs`). Milkdown, Mermaid, KaTeX y Cytoscape permanecen en los chunks de sus vistas para que no entren al bundle inicial; `modulePreload.resolveDependencies` evita que Vite los anuncie desde `index.html`. Los motores pesados se cargan bajo demanda al abrir la vista correspondiente.
 - **Protección de documentos Markdown grandes**: `FileViewHost` evita montar Milkdown cuando la fuente supera 1.000.000 de caracteres. Muestra una vista previa acotada y ofrece edición de texto bajo demanda; la precarga pendiente de `MarkdownView` se cancela durante esa ruta para mantener libre el hilo principal.
 - **Dynamic imports de dependencias grandes (5.5)**: los icon packs de Mermaid (`@iconify-json/*`) se cargan de forma dinámica desde `MermaidIconsMenu`.
-- **Perfil de compilación release optimizado (6.1)**: `src-tauri/Cargo.toml` configura `lto = true`, `codegen-units = 1`, `strip = true` y `panic = "abort"` para reducir tamaño y mejorar rendimiento en Android. `overflow-checks` se mantiene habilitado por seguridad.
+- **Perfil de compilación release optimizado (6.1)**: `src-tauri/Cargo.toml` configura `lto = true`, `codegen-units = 1`, `strip = true` y, desde el 2026-11-13, `panic = "unwind"` (antes `"abort"`): un comando que entra en pánico responde un error en lugar de cerrar la app. `overflow-checks` se mantiene habilitado por seguridad.
 - **Logging y SAF optimizados (6.2/6.3)**: Android release usa log level `Info`. Se agregó throttle de 200 ms a `refresh_root_tree_cache` y una cache LRU de 500 entradas en `AndroidDirectoryPickerState` para resoluciones de paths SAF sin JNI repetido.
 - **Commands de lectura async con spawn_blocking (6.5)**: `read_library_tree`, `search_library_files` y `read_markdown_files` son ahora commands `async` que delegan el escaneo recursivo a `tokio::task::spawn_blocking`, evitando bloquear el hilo principal de Tauri en bibliotecas grandes.
 - **Cleanup de vistas pesadas (7.1)**: `MarkdownView`, `MermaidView`, `MermaidCanvas` y `GraphView` limpian explícitamente DOM, refs, timeouts, listeners y canvas al desmontar; Graph View desconecta además el `ResizeObserver` del host.
@@ -5979,9 +6253,9 @@ Para convenciones de código, arquitectura, naming, reglas de estado, manejo de 
 
 *Notia v1.0.13 — Documentación técnica sincronizada con el código fuente. Última actualización: 2026-06-18.*
 
-## Integración con la bandeja del sistema de Windows
+## Integración con la bandeja del sistema de Windows y Linux
 
-En Windows, `src-tauri/src/windows_tray.rs` configura un icono de bandeja y convierte el cierre de la ventana principal en una operación de ocultamiento. El módulo se compila exclusivamente bajo `cfg(target_os = "windows")`; Android, macOS y Linux conservan el cierre normal. El menú nativo permite **Abrir Notia** o **Salir**, y un doble clic izquierdo también restaura la ventana. Antes de la salida explícita, la bandeja emite `notia:request-app-exit`; `NotiaMenu` persiste los documentos de texto modificados y luego invoca `exit_application` para finalizar el proceso.
+En Windows y Linux, `src-tauri/src/desktop_tray.rs` configura un icono de bandeja y convierte el cierre de la ventana principal en una operación de ocultamiento. El módulo se compila bajo `cfg(any(target_os = "windows", target_os = "linux"))` y la feature `tray-icon` de Tauri se activa para esos dos destinos; Android y macOS conservan el cierre normal. El menú nativo permite **Abrir Notia** o **Salir**. En Windows un doble clic izquierdo también restaura la ventana; en Linux el icono se publica como StatusNotifierItem mediante `libayatana-appindicator` (requisito de ejecución; KDE Plasma lo muestra de forma nativa y GNOME necesita la extensión AppIndicator) y cualquier clic abre el menú, porque AppIndicator no entrega eventos de clic. Antes de la salida explícita, la bandeja emite `notia:request-app-exit`; `NotiaMenu` persiste los documentos de texto modificados y luego invoca `exit_application` para finalizar el proceso.
 
 ```mermaid
 flowchart TD
@@ -5999,15 +6273,15 @@ flowchart TD
 flowchart LR
     Frontend[Controles de ventana React] --> Command[window_control]
     Command --> Tauri[Tauri Window]
-    WindowsTray[windows_tray.rs solo Windows] --> Tauri
-    WindowsTray --> NativeTray[Bandeja nativa de Windows]
+    DesktopTray[desktop_tray.rs Windows y Linux] --> Tauri
+    DesktopTray --> NativeTray[Bandeja nativa de Windows o StatusNotifierItem en Linux]
 ```
 
 ```mermaid
 sequenceDiagram
     actor User as Usuario
     participant Window as Ventana principal
-    participant Tray as windows_tray.rs
+    participant Tray as desktop_tray.rs
     participant App as Tauri AppHandle
     User->>Window: Cerrar
     Window->>Tray: CloseRequested
@@ -6094,7 +6368,7 @@ La consulta de capacidades usa únicamente metadatos seguros (archivo regular, r
 
 En Windows, `LoadedSherpaLibrary` precarga por ruta absoluta la `onnxruntime.dll` empaquetada y usa `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` para cargar la C API. Esto impide que una versión incompatible presente en `PATH` sea elegida por el buscador de DLL del sistema. El handle de ONNX Runtime permanece vivo mientras se usan Silero VAD o la diarización y se libera después de destruir sus objetos nativos.
 
-El plugin `notia-speech-preload` (`speech_service::init_preload`) se registra con un `setup` de plugin, porque el `setup` del builder ya lo usa `windows_tray`, y en Windows y Android ejecuta `preload_at_startup` al levantar Notia. Lee la preferencia normalizada `speechRecognition` y, si el reconocimiento está activo, un thread `notia-speech-preload` valida los hashes y construye el `WhisperVadRecognizer` con el idioma guardado sin bloquear la ventana; el resultado queda residente en `SpeechRuntimeState` y registra `[notia:speech] startup preload ready elapsed_ms=…` o el error. `prepare_recognizer` toma el mutex `preparation` antes de resolver y cargar, así que un `prepare_speech_model` que llega durante la precarga espera y encuentra el modelo ya cargado, sin cargarlo dos veces. `useVoiceTranscription` no pide la preparación hasta que `devicePreferencesLoaded` es verdadero: antes de hidratarse, Redux tiene el idioma por defecto y provocaría cargar un reconocedor equivocado para después reemplazarlo. El build `dev` compila `sha2` con `opt-level = 3`: sin optimizar, verificar un modelo de 652 MB tardaba 8,4 s frente a 0,4 s optimizado. Para ver los logs de precarga en desarrollo, usar `RUST_LOG=notia_lib::services=info`. `SpeechWorker::start_with_recycler` toma ownership exclusivo durante una grabación y devuelve el reconocedor al caché después de limpiar el tramo activo. Los hashes se memorizan por ruta, tamaño y fecha de modificación.
+El plugin `notia-speech-preload` (`speech_service::init_preload`) se registra con un `setup` de plugin, porque el `setup` del builder ya lo usa `desktop_tray`, y en Windows y Android ejecuta `preload_at_startup` al levantar Notia. Lee la preferencia normalizada `speechRecognition` y, si el reconocimiento está activo, un thread `notia-speech-preload` valida los hashes y construye el `WhisperVadRecognizer` con el idioma guardado sin bloquear la ventana; el resultado queda residente en `SpeechRuntimeState` y registra `[notia:speech] startup preload ready elapsed_ms=…` o el error. `prepare_recognizer` toma el mutex `preparation` antes de resolver y cargar, así que un `prepare_speech_model` que llega durante la precarga espera y encuentra el modelo ya cargado, sin cargarlo dos veces. `useVoiceTranscription` no pide la preparación hasta que `devicePreferencesLoaded` es verdadero: antes de hidratarse, Redux tiene el idioma por defecto y provocaría cargar un reconocedor equivocado para después reemplazarlo. El build `dev` compila `sha2` con `opt-level = 3`: sin optimizar, verificar un modelo de 652 MB tardaba 8,4 s frente a 0,4 s optimizado. Para ver los logs de precarga en desarrollo, usar `RUST_LOG=notia_lib::services=info`. `SpeechWorker::start_with_recycler` toma ownership exclusivo durante una grabación y devuelve el reconocedor al caché después de limpiar el tramo activo. Los hashes se memorizan por ruta, tamaño y fecha de modificación.
 
 Eventos públicos: `speech://state`, `speech://partial` (solo cuando cambia el texto en curso o se confirma una frase; en una sesión de Meeting `confirmedText` va vacío, porque las líneas llegan por la reunión y ese texto crece durante horas; un `partialText` vacío significa que no hay nada en curso y el hook borra la vista previa), `speech://segments` y, para Meeting y la prueba de audio, `speech://levels`. Todos incluyen `sessionId`; el hook ignora sesiones obsoletas y libera listeners al desmontar. `RecognitionUpdate.span` lleva las muestras de la sesión que abarcan los segmentos VAD confirmados, de donde sale el minuto de cada línea de Meeting.
 
@@ -9462,15 +9736,15 @@ Los servicios de la biblioteca corren en una sola computadora: Telegram (`telegr
   - Un host que rechaza las credenciales (401/403 al renovar) las olvida y deja `signedIn: false`. Si el host no responde, se conservan y se reintenta.
   - `sign_out` (al cerrar sesión en la copia) olvida las credenciales y la sesión.
 - **Llamadas:** `call_host` manda un comando a `/api/invoke` y devuelve el error del backend del host tal cual; `fetch_file` baja un archivo por `/api/file`. Las dos esperan hasta 30 min (`TRANSFER_TIMEOUT`), por los archivos grandes con poca señal.
-- **Monitor** (`notia-host-link`): consulta `/api/health` cada 10 s con conexión y cada 4 s sin ella (espera hasta 3 s), anota al host para la elección, emite `notia:host-link` cuando cambia el estado y, si el host responde y acepta la sesión (`ensure_session`), lanza la sincronización en su propio hilo (`host_mirror::sync_in_background`).
+- **Monitor** (`notia-host-link`): consulta `/api/health` (espera hasta 3 s), anota al host para la elección, mide la diferencia de relojes con `now`, emite `notia:host-link` cuando cambia el estado y, si el host responde y acepta la sesión (`ensure_session`), lanza la sincronización en su propio hilo (`host_mirror::sync_in_background`). Con los cambios del host llegando por long polling (`notia-host-changes`, `GET /api/sync/wait`) consulta cada 45 s y sincroniza solo al volver la conexión; sin long polling, cada 10 s. Sin host espera 4, 8, 16… hasta 120 s, y `wake` (red disponible, app al frente, cambio local) lo despierta y reinicia la espera. Ver «Sincronización inmediata» en la sección de esta iteración.
 
 ### La ventana del cliente (`src/components/client/`)
 
 - **`WindowApp`** lee `connection_settings`. Host abre la app. Cliente abre `ClientApp`.
 - **`ClientApp`** llama `client_open`, que decide en Rust:
   - **`copy`:** con una copia lista (`copy_ready`: `current.json` del host guardado, la base copiada y la carpeta presente), `host_mirror::open_copy` la agrega como biblioteca del dispositivo, la elige y la deja abierta. No consulta al host: la ventana abre al instante, con o sin conexión, y el Owner inicia sesión en la copia como en cualquier biblioteca. Si en esta ejecución acaba de hacerse la primera copia, la abre con esa misma sesión (`app_auth::unlock_copy`) y la persona no inicia sesión dos veces.
-  - **`first-sync`:** sin copia todavía. `app_auth_status` le pregunta al host (`signs_in_with_host`: cliente sin la copia abierta), `LoginScreen` inicia sesión con el Owner del host y la pantalla «Copiando la biblioteca» muestra `N de M archivos` (`progress`, cada 2 s y con `notia:copy-sync`). Cuando `copyReady` es verdadero, vuelve a `client_open`. Si el host no responde, «Sin conexión con el host» ofrece Reintentar, otra dirección o «Usar este equipo como host» (Android: «Usar la biblioteca de este dispositivo»). Un host cuyo Owner no tiene contraseña responde «creala en el host».
-- **Sin avisos en la ventana:** en Android el estado va en la notificación fija; en Windows, Linux y macOS, en Configuraciones → General.
+  - **`first-sync`:** sin copia todavía. `app_auth_status` le pregunta al host (`signs_in_with_host`: cliente sin la copia abierta), `LoginScreen` inicia sesión con el Owner del host y la pantalla «Copiando la biblioteca» muestra `N de M archivos` (`progress`, cada 2 s y con `notia:copy-sync`). Cuando `copyReady` es verdadero, vuelve a `client_open`. Si el host no responde, «Sin conexión con el host» ofrece Reintentar, otra dirección o «Usar este equipo como host» (Android: «Usar la biblioteca de este dispositivo»). Con la dirección editada, el botón principal es «Conectar a esta dirección» y guarda (`save_connection_settings`) antes de reintentar; antes Reintentar probaba con la dirección guardada y el campo volvía a la vieja (`ClientApp.test.tsx`). Un host cuyo Owner no tiene contraseña responde «creala en el host».
+- **Estado en la ventana:** el chip de la barra lateral (`SyncStatusChip`, comando `client_status` y evento `notia:client-status`) muestra en todas las plataformas el mismo estado que la notificación fija de Android y abre Configuraciones; el detalle sigue en Configuraciones → General.
 - **Inicio de sesión en la copia (`app_auth.rs`):**
   - Corre en la copia. Si la copia rechaza la contraseña y el host la acepta (`host_accepts`), la contraseña cambió en otro equipo: se sincroniza y se reintenta.
   - «Cambiar contraseña» en un cliente cambia primero en el host (`host_client::change_password`) y después en la copia. Sin conexión responde «Para cambiar la contraseña hace falta conexión con el host…».
@@ -9484,17 +9758,18 @@ Los servicios de la biblioteca corren en una sola computadora: Telegram (`telegr
 
 ### La copia (`backend-core/src/mirror_sync.rs`, `app/src/host_sync.rs`, `app/src/host_mirror.rs`)
 
-- **Qué viaja** (`is_synced_path`): la biblioteca entera: los archivos visibles, `.agent/` y `.notia/` (configuración, caché de enlaces, escritura a mano). La base `.notia/notia.db` viaja aparte: entera la primera vez y después fila por fila. No viajan sus respaldos ni diarios (`.notia/notia.db*`), la marca de la copia (`.notia/notia-copy.json`), los ocultos dentro de esas carpetas, los demás ocultos (`.git`, `.obsidian`) ni las carpetas vacías.
-- **Dónde:** en las computadoras, `app_data/mirror/<biblioteca>/<nombre>/`; en Android, la carpeta SAF elegida. En los dos, el registro de la última sincronización en `app_data/mirror/<biblioteca>.json` (base por archivo con tamaño y fecha de cada lado) y `app_data/mirror/current.json` (host y biblioteca copiados).
+- **Qué viaja** (`is_synced_path`): la biblioteca entera: los archivos visibles, `.agent/` y `.notia/` (configuración, caché de enlaces, escritura a mano). La base `.notia/notia.db` nunca viaja como archivo: viajan sus filas (`sync_outbox`). No viajan el archivo, su WAL (`-wal`, `-shm`) ni sus respaldos (`.notia/notia.db*`), porque un archivo SQLite copiado mientras está abierto llega corrupto, la marca de la copia (`.notia/notia-copy.json`), los ocultos dentro de esas carpetas, los demás ocultos (`.git`, `.obsidian`) ni las carpetas vacías.
+- **Dónde:** en las computadoras, `app_data/mirror/<biblioteca>/<nombre>/` (con su base en `.notia/notia.db`); en Android, los archivos en la carpeta SAF elegida y la base en el almacenamiento privado de la app. En los dos, el registro de la última sincronización en `app_data/mirror/<biblioteca>.json` (base por archivo con tamaño y fecha de cada lado) y `app_data/mirror/current.json` (host y biblioteca copiados).
 - **Comandos del host** (remotos, con sesión del Owner):
 
   | Comando | Entrada | Salida |
   |---|---|---|
-  | `host_sync_manifest` | `payload { libraryId, device? }` | `{ root, files: [{ path, size, modifiedMs }], database: { size, modifiedMs } \| null, databaseId: string \| null }`. `root` sin el prefijo `\\?\` de Windows; `databaseId` identifica la biblioteca aunque cambie su id de catálogo. `device` anota a la computadora para la elección |
-  | `host_sync_database` | `payload { libraryId }` | `{ contentBase64, modifiedMs, databaseId, seq } \| null`: una copia consistente con `VACUUM INTO`, con el registro de cambios sin pendientes |
-  | `host_sync_database_changes` | `payload { libraryId, since, databaseId }` | `{ changes: RowChange[], lastSeq, more, reset }`: hasta 500 filas cambiadas después de `since`. `reset: true` si la copia sigue otra base o un `seq` mayor que el del host |
-  | `host_sync_database_push` | `payload { libraryId, changes: RowChange[] }` (hasta 500) | `{ applied, kept, failed }`: aplica las filas de la copia; gana el cambio más nuevo |
-  | `host_sync_write` | `payload { libraryId, path, contentBase64, modifiedMs }` | `{ path, size, modifiedMs }`: archivo temporal y renombrado, con la fecha del cliente. Hasta 24 MB. `.notia/notiaConfig.json` pasa por `merge_client_config` |
+  | `host_sync_manifest` | `payload { libraryId, device?, since?: { epoch, revision } }` | `{ root, files: [{ path, size, modifiedMs }], database: { size, modifiedMs } \| null, databaseId: string \| null, revision?: { epoch, revision }, scopes?: string[] }`. `root` sin el prefijo `\\?\` de Windows; `databaseId` identifica la biblioteca aunque cambie su id de catálogo. `device` anota a la computadora para la elección. Con `scopes`, `files` es solo lo que hay bajo esas rutas (manifiesto incremental) |
+  | `host_sync_database_snapshot` | `payload { libraryId, after?: { table, rowid } }` | `{ changes: OutboxEntry[], next: { table, rowid } \| null, feedCursor, databaseId } \| null`: hasta 500 filas de las tablas, en orden de tabla y `rowid`, para la primera copia. `feedCursor` es el último id del feed al leer la página |
+  | `host_sync_database_changes` | `payload { libraryId, since, databaseId, clientId? }` | `{ changes: OutboxEntry[], lastId, more, reset }`: hasta 500 cambios del feed después de `since`, sin los de `clientId`. `reset: true` si la copia sigue otra base o un id mayor que el del host |
+  | `host_sync_database_push` | `payload { libraryId, clientId, changes: OutboxEntry[] }` (hasta 500) | `{ applied, kept, failed, conflicts, tables?, acknowledged }`: aplica el outbox de la copia (gana el cambio más nuevo) y lo suma al feed. `acknowledged` es el último id del lote; rechaza entradas con otro `clientId`. Una fila que no entra queda en `_sync_conflicts` del host |
+  | `host_sync_write` | `payload { libraryId, path, contentBase64, modifiedMs }` | `{ path, size, modifiedMs }`: archivo temporal y renombrado, con la fecha del cliente. Hasta 24 MB. `.notia/notiaConfig.json` pasa por `merge_client_config`. La copia lo usa para el resultado de un merge y con hosts anteriores; los demás archivos suben por `PUT /api/sync/upload` (hasta 2 GiB) |
+  | `host_sync_move` | `payload { libraryId, from, to }` | `{ path, size, modifiedMs }`: renombra un archivo que la copia renombró; `NotFound` o `Conflict` si no puede |
   | `host_sync_delete` | `payload { libraryId, path }` | Borra el archivo y las carpetas que quedan vacías |
 
   Las rutas pasan por `LogicalPathDto` y `is_synced_path`. Una carpeta existente del camino no puede ser un enlace fuera de la biblioteca.
@@ -9505,12 +9780,12 @@ Los servicios de la biblioteca corren en una sola computadora: Telegram (`telegr
   | Nada | Nada |
   | Solo el host | Baja el archivo, o lo borra en la copia |
   | Solo la copia | Sube el archivo, o lo borra en el host |
-  | Los dos | Gana la fecha de modificación más nueva; un empate queda con el del host; una edición gana a un borrado; iguales en los dos lados solo se registran |
+  | Los dos | Una edición gana a un borrado; iguales en los dos lados solo se registran. Si los dos editaron (`both_changed`): un texto con base guardada se mezcla por líneas y el resultado va a los dos lados; lo demás queda con la fecha más nueva (corregida por la diferencia de relojes; un empate queda con el del host) y la otra versión se guarda al lado como copia de conflicto |
   | En los dos lados, sin base (nunca sincronizado), distintos | Gana el del host: es una bajada cortada |
 
-- **Cuándo:** con conexión y sesión, en segundo plano (`sync_in_background`, un hilo `notia-copy-sync`, nunca dos a la vez): al abrirse la sesión y en cada vuelta del monitor (10 s). La copia está abierta mientras tanto: la ventana la escribe y la sincronización la concilia. La ventana nunca espera. Un archivo que no viajó (más de 24 MB, o el host no lo dio) queda en `skipped` y se reintenta.
+- **Cuándo:** con conexión y sesión, en segundo plano (`sync_in_background`, un hilo `notia-copy-sync` de prioridad baja, nunca dos a la vez; un pedido durante una pasada la repite al terminar): al abrirse la sesión, cuando cambia algo en el dispositivo (1,2 s después de la última escritura), cuando el host avisa por long polling, al volver la app al frente o la red, y en las vueltas del monitor. La copia está abierta mientras tanto: la ventana la escribe y la sincronización la concilia. La ventana nunca espera. Un archivo que no viajó (más de 2 GiB, más de 24 MB con un host anterior, o el host no lo dio) queda en `skipped` y se reintenta.
 - **Orden:** primero sube lo que cambió en el dispositivo (`Upload`, `DeleteRemote`), después la base, al final lo que cambió en el host. La primera vez no hay nada que subir, así que la base baja antes que los archivos: la copia abre solo si la tiene (`database_ms`).
-- **La ventana se entera** (`announce_changes`, con la copia abierta): si bajaron o se borraron archivos, `notia-library-tree-changed` (el explorador relee). Si bajaron filas, `notia:finance-data-changed`, `notia:agenda-data-changed` y `notia:routine-data-changed`. Las demás vistas leen lo nuevo al volver a abrirse.
+- **La ventana se entera** (`announce_changes`, con la copia abierta): si bajaron o se borraron archivos, `notia-library-tree-changed` (el explorador relee). Si bajaron filas, `notia:data-changed { tables }` (Gimnasio, Salud, Recetas, Tareas IA, Acciones IA e Inicio) y, si tocaron sus tablas, `notia:finance-data-changed`, `notia:agenda-data-changed` y `notia:routine-data-changed`.
 - **Avance guardado:** `Pass::save` guarda el registro cada 2 s y apenas se copia la base. Cada archivo escrito queda con el tamaño y la fecha que tiene en la carpeta de la copia: `write_synced` en las computadoras y, en Android, lo que informa `writeFile` (`write_android_content_bytes_stamped`). Con 20 archivos o más, o con la primera base, `KeepRunning` arranca el servicio `dataSync` de `ContinuityPlugin` para que Android no congele el proceso.
 - **Fallas:** un archivo que no se puede leer o escribir queda en `skipped` y la sincronización sigue; solo se corta si el host deja de responder (`ProviderUnavailable`, `Unauthorized`, `Forbidden`). Al abrir la base de la copia, `check_copy_snapshot` exige `library_users` antes de migrarla: un archivo vacío no se convierte en una biblioteca nueva.
 - **Marca y cambio de id:** la copia guarda `.notia/notia-copy.json` con la biblioteca del host. Una carpeta con la marca de otra biblioteca no se sincroniza. Si el host vuelve a crear su catálogo y la biblioteca cambia de id, `adopt_previous_record` la reconoce por su `databaseId` (o, en registros viejos, por host y nombre) y sigue con el registro anterior.
@@ -9518,16 +9793,23 @@ Los servicios de la biblioteca corren en una sola computadora: Telegram (`telegr
   - `pick_copy_folder` abre el selector SAF, que conserva el permiso de lectura y escritura. Solo acepta una carpeta vacía o con la marca de una copia. Otra carpeta empieza el registro de cero.
   - Los archivos se escriben con `writeFile` sobre la URI de documento; la carpeta de cada uno se resuelve una vez por sincronización desde el grant raíz. La URI tree nunca se usa para leer o escribir ni se normaliza.
   - **Listar una carpeta SAF es lento.** Antes la copia se listaba solo al arrancar, porque con conexión únicamente la escribía la sincronización. Ahora la ventana la escribe siempre, así que `mobile_directory_picker` cuenta las escrituras de este proceso en carpetas de bibliotecas (`library_writes`: cada `writeFile` y cada alta, borrado o renombre). La sincronización vuelve a listar solo si el contador cambió desde la última lista (`listed_at`); si no, confía en el registro.
-  - La base de la copia es la temporal del plugin (`prepareDatabase`), la misma que usa la ventana; la sincronización escribe sus filas ahí y la guarda en la carpeta con `syncDatabase`. Al recibir una base entera nueva, `cleanupDatabases` descarta las temporales.
+  - La base de la copia es la privada de esa carpeta (`database::mobile_database_path`), la misma que usa la ventana; la sincronización escribe sus filas ahí y no se copia a ninguna parte.
 
-### Base y conciliación por fila (`app/src/row_sync.rs`)
+### Base: captura de cambios y conciliación (`app/src/sync_outbox.rs`)
 
-- **Registro de cambios** en todas las bases (host y copias). `migrate` termina con `ensure_tracking`:
-  - crea `notia_row_changes (seq AUTOINCREMENT, table_name, row_key, changed_ms, pending, UNIQUE(table_name, row_key))` y `notia_sync_meta` con un `database_id` aleatorio;
-  - crea tres triggers por tabla (`notia_track_v1_<tabla>_insert|update|delete`) que borran la entrada de la fila y la vuelven a insertar con un `seq` nuevo, la clave primaria como `json_array(...)` y la hora en ms. No usan `INSERT OR REPLACE`: dentro de un trigger, la política de la sentencia de la app la reemplaza y la escritura fallaba con `UNIQUE constraint failed`;
-  - solo tablas con clave primaria de texto o enteros. No registra las propias de cada equipo: `notia_schema_migrations`, `library_inventory*`, `backend_operation_journal` y `ai_action_meta`.
-- **Reglas** (`apply_changes`): una fila llega como `RowChange { table, key, changedMs, row | null }` (`null` = borrada; BLOB como `{ "$blob": base64 }`). Se aplica solo si es más nueva que el último cambio conocido de esa fila (un empate la deja), con las columnas que existen en los dos lados y las claves foráneas apagadas.
-- **Copia** (`sync_database`): sube lo pendiente, baja lo que cambió después de su `seq` y avanza el cursor solo después de guardar. Toma la base entera solo si no la tiene, si es de antes del registro por fila o si el host responde `reset`.
+- **Tablas** (migración 34, `sync_outbox::SCHEMA`):
+  - `_sync_outbox (id AUTOINCREMENT, table_name, entity_id, action 'INSERT'|'UPDATE'|'DELETE', payload, client_id, created_at)`: `entity_id` es la clave primaria como `json_array(...)` y `payload` la fila como JSON (`NULL` en un borrado; un BLOB como `{ "$hex": … }`). Queda solo el último cambio de cada fila.
+  - `_sync_versions (table_name, entity_id, changed_at)`: la hora del último cambio de cada fila, también de las borradas, para decidir conflictos.
+  - `_sync_state (key, value)`: `client_id` y `database_id` (32 hex aleatorios), la firma de columnas de cada tabla con triggers (`capture:<tabla>`) y la marca `applying`.
+- **Captura** (`ensure_capture`, al final de cada `migrate`): tres triggers por tabla (`notia_outbox_v1_<tabla>_insert|update|delete`, con `WHEN NOT EXISTS applying`) que borran la entrada anterior de la fila y escriben la nueva en `_sync_outbox` y `_sync_versions`. Un cambio de clave registra el borrado de la vieja. Se rehacen cuando cambian las columnas de la tabla. No usan `INSERT OR REPLACE`: dentro de un trigger, la política de la sentencia de la app la reemplaza.
+- **Tablas que no viajan:** las cuatro de sincronización (con `_sync_conflicts`, migración 35), `notia_schema_migrations`, `library_inventory*`, `backend_operation_journal` y `ai_action_meta`. Todas las claves primarias de las demás son de texto (UUID o claves naturales como dueño y fecha); `the_keys_of_every_library_table_are_text` lo verifica, así dos equipos sin conexión nunca crean la misma clave.
+- **Sin eco** (`apply_remote`, `replace_all`): los cambios remotos se aplican en una transacción con las claves foráneas apagadas y la fila `applying` en `_sync_state`. Solo la ve esa transacción y nunca la sobrevive, así que los triggers no vuelven a capturar lo aplicado.
+- **Reglas:** un cambio se aplica solo si su `created_at` es más nuevo que el `_sync_versions` de esa fila; un empate la deja (aplicar dos veces no cambia nada). Se usan las columnas que existen en los dos lados. Una fila que choca con un valor único se cuenta en `failed` y queda en `_sync_conflicts` (`constraint`); en la copia, un cambio propio sin enviar que reemplaza uno más nuevo del host sale del outbox y queda ahí (`replaced`).
+- **Copia:** su outbox es la cola de lo que cambió en el dispositivo. Lo sube en lotes (`push_outbox`) y purga hasta `acknowledged`. Lo que baja del host no entra en su outbox.
+- **Host:** su outbox es el feed (`feed_since`). Lo que aplica de una copia entra con el `client_id` y la hora de esa copia, para que llegue a las demás; a la copia que lo hizo no se le devuelve.
+- **Primera copia** (`build_database`): baja todas las filas del host por páginas (`snapshot_page`), arma una base nueva en `notia.db.building` (migrada, con sus filas reemplazadas en una transacción por `replace_all`), la cierra y la mueve a su lugar. Después sigue el feed desde el `feedCursor` de la primera página.
+- **Volver a copiar** (`reset`, otra base del host o un registro de protocolo anterior a `DATABASE_PROTOCOL = 2`): primero sube el outbox y después reemplaza las filas de la base abierta en una sola transacción. Con WAL, la ventana lee las filas anteriores hasta el commit; no se reemplaza el archivo ni se borran `-wal`/`-shm` de una base abierta.
+- **Registro anterior** (`import_legacy_log`): una base con `notia_row_changes` pasa sus horas a `_sync_versions`, sus filas pendientes al outbox (con la fila actual y su hora) y su `database_id` a `_sync_state`. Después borra esa tabla, `notia_sync_meta` y los triggers `notia_track_*`.
 
 ### Estado en Android (`app/src/client_status.rs`)
 
@@ -9548,6 +9830,7 @@ Los servicios de la biblioteca corren en una sola computadora: Telegram (`telegr
 
 - **Red:** `telegram_service::set_client_device`, que `device_role::runs_services` deja al día, bloquea en el dispositivo toda llamada a la API de Telegram («Este dispositivo no atiende Telegram: lo atiende la computadora de la biblioteca con más procesamiento.»). El worker no arranca (`desired_worker`).
 - **Ajustes:** el servidor en modo Host despacha los pedidos de sus clientes con la etiqueta `client` (`registry::CLIENT_WINDOW_LABEL`); con ella, y en un cliente, `backend_write_library_config` conserva la sección `telegram` guardada. Cuando la copia sube `.notia/notiaConfig.json`, `merge_client_config` lo abre con la clave de la biblioteca y conserva Telegram, Google Cloud, las cuentas de correo, WhatsApp y el webhook del host.
+- **API key de la IA (`keep_stored_ai_key`, `backend-core/src/library_config.rs`):** una `ia.apiKey` vacía que llega al guardar (`backend_write_library_config`) o en la copia que sube un cliente (`merge_client_config`) no borra la guardada; la conserva. Antes, una ventana que guardaba la configuración antes de leer la clave (la copia recién sincronizada) la dejaba vacía en la tableta y, al subirla, también en el host. Solo `ia.clearApiKey: true` la borra: la manda Configuración → IA cuando la persona vacía el campo (`requestAiApiKeyClear` / `takeAiApiKeyClear`), y Rust quita la marca antes de normalizar. Por eso un cliente no puede borrar la clave del host: la siguiente sincronización la vuelve a traer. Las tareas de IA (`ai_tasks::complete`, `stream_complete`, `ai_check_health`, `ai_list_models`, `ai_resolve_model`; las usan el lápiz, InkMath y Meeting) completan desde la configuración de la biblioteca activa lo que la ventana mandó vacío (`AiSettings::completed_from_library`): sin clave, la clave con su URL; sin modelo, el modelo. En Android, un `healthCheck` o `listModels` fallido del bridge devuelve su motivo (`android_bridge_failure`, log `[notia:ai]` con el servidor y si hubo clave, sin la clave) en lugar de «No se pudo conectar con la IA» o una lista vacía; antes Configuración → IA tomaba esa lista vacía y dejaba el modelo en blanco. El log `[notia:config]` dice al leer y al guardar si la sección `ia` trae clave (`con-clave`, `sin-clave`, `sin-ia`), nunca su valor.
 - **Interfaz:** en Configuraciones → Telegram de un cliente, el bot, el token, el agente autónomo y «Probar conexión» quedan deshabilitados.
 
 ### Eventos
@@ -9556,15 +9839,18 @@ Los servicios de la biblioteca corren en una sola computadora: Telegram (`telegr
 |---|---|---|
 | `notia:host-link` | `host_client.rs` | Informativo (`connection_settings.link`) |
 | `notia:copy-sync` | `host_mirror.rs` | Pantalla «Copiando la biblioteca» (`ClientApp`) |
-| `notia-library-tree-changed`, `notia:finance-data-changed`, `notia:agenda-data-changed`, `notia:routine-data-changed` | `host_mirror::announce_changes` | Explorador, Finanzas, Agenda y Rutina |
+| `notia-library-tree-changed`, `notia:finance-data-changed`, `notia:agenda-data-changed`, `notia:routine-data-changed` | `host_mirror::announce_changes` y, en el host, `host_sync_database_push`, `host_sync_write` y `host_sync_delete` | Explorador, Finanzas, Agenda y Rutina |
+| `notia:data-changed { tables }` | `host_mirror::announce_tables` | Gimnasio, Salud, Recetas, Tareas IA, Acciones IA e Inicio (`subscribeToSyncedTables`) |
+| `notia:client-status` | `client_status::refresh` | Chip de estado de la barra lateral |
 
 ### Límites
 
-- **Sin edición en conjunto.** Si dos dispositivos editan la misma nota entre dos sincronizaciones, queda la versión con la fecha de modificación más nueva y la otra se pierde (no se guarda una copia del conflicto). Las fechas dependen del reloj de cada equipo.
-- **Base por fila.** Si los dos lados cambian la misma fila, queda entera la del cambio más nuevo: no se mezclan campos ni el JSON de una fila (por ejemplo, la sesión de Gimnasio en curso). Una fila que choca con un valor único del otro lado no se aplica y se cuenta en `failed`.
-- **Vistas abiertas.** Gimnasio, Salud, Recetas y ColdPass no tienen evento de cambio: lo que llegó por la sincronización se ve al volver a abrirlos. El host tampoco avisa a sus ventanas cuando aplica filas de una copia.
+- **Sin edición en conjunto en vivo.** Si dos dispositivos editan la misma nota entre dos sincronizaciones, un texto de hasta 1 MB con base guardada se mezcla por líneas (si tocaron las mismas líneas quedan las dos versiones, una después de la otra, y el caso aparece en «Conflictos de sincronización»); un binario, un texto mayor o uno sin base conserva el más nuevo y guarda el otro como copia de conflicto. La diferencia de relojes con el host se corrige si supera 2 s.
+- **Base por fila.** Si los dos lados cambian la misma fila, se mezclan las columnas (y las claves de columnas JSON) que cada uno cambió; solo un valor cambiado distinto en los dos lados queda con el más nuevo. Hace falta la base de la fila: una fila insertada en un lado y cambiada en el otro, o un dispositivo anterior a la migración 36, sigue la regla de la fila entera. Lo que se descarta (una fila que choca con un valor único, un valor reemplazado) queda en `_sync_conflicts` y en la lista de Configuraciones.
+- **Renombres.** Se reconocen por tamaño y fecha iguales en la ruta nueva. Un renombre que cambia la fecha (algunos proveedores SAF copian y borran) viaja como borrado y archivo nuevo.
+- **Vistas abiertas.** ColdPass y el historial de chats no escuchan `notia:data-changed`: lo que llegó se ve al volver a abrirlos.
 - **Elección.** La terminal y el navegador del agente corren en la computadora donde está la persona, también en un cliente. En una partición (las dos prendidas y sin verse), las dos corren los servicios.
-- **Tareas IA** se crean y corren solo en la computadora que corre los servicios: en un cliente sus herramientas de escritura no se ofrecen.
+- **Tareas IA y Acciones IA** se definen en cualquier dispositivo y corren solo en la computadora que corre los servicios, que las toma cuando llegan con la sincronización (hasta 60 s en Tareas IA, el tic del reloj en Acciones IA). «Probar» una acción sigue pidiendo Telegram en el mismo equipo.
 - **Android:** si otra app cambia la carpeta de la copia, el cambio se detecta recién cuando este proceso escribe algo o al reiniciar Notia. Un proveedor que no informe tamaño o fecha deja la copia sin detectar cambios propios.
 - **Primera copia:** baja toda la biblioteca y necesita conexión con el host y el Owner con contraseña.
 
@@ -9976,7 +10262,7 @@ Sigue el canvas de diseño «Acciones IA» (tableros «Acciones IA — Dashboard
   - `ai_actions`;
   - `ai_action_runs`, sin clave foránea: el historial sobrevive a la acción; índice único `(action_id, scheduled_for) WHERE trigger='scheduled'`, así una ocurrencia tiene una sola ejecución programada aunque la intenten dos instancias;
   - `ai_action_meta`: lease, último tick y marca de la acción por defecto.
-  - Las conexiones usan `busy_timeout` de 5 s. Cada escritura se sincroniza por SAF en Android (`sync_user_data_connection`).
+  - Las conexiones usan `busy_timeout` de 15 s (5 s hasta el 2026-11-13). Cada escritura se sincroniza por SAF en Android (`sync_user_data_connection`).
 - **Comandos** (registro único, también por el servidor y reenviados al host desde un cliente). Todos exigen `actorLibraryUserId = user-owner`.
   - `ai_actions_dashboard(context, filter, query)`;
   - `ai_action_preview(context, actionId?, input)`: errores, resumen, «cuándo» y las 3 próximas;
@@ -11089,11 +11375,11 @@ La app se trababa en Android (Motorola Edge 70 Pro y Lenovo Yoga Tab Pro, más d
 ### Hilos
 
 - **Plugins Kotlin** (`resources/directory-picker`, `resources/database`, `resources/ai`): Tauri entrega cada `@Command` en el hilo principal de Android, el mismo que maneja el toque, el scroll y el WebView. Antes, cada consulta SAF, lectura o escritura de archivo y cada copia de la base corría ahí. Ahora:
-  - `DirectoryPickerPlugin.runSaf` y los cuatro comandos de `LibraryDatabasePlugin` corren en un único hilo compartido, `NotiaStorageThread` (`notia-storage`), declarado en `DirectoryPickerPlugin.kt`. Un solo hilo conserva el orden de antes: un listado nunca corre mientras se copia la base en la misma carpeta. Solo el selector de carpetas sigue en el hilo principal.
+  - `DirectoryPickerPlugin.runSaf` y los cuatro comandos de `LibraryDatabasePlugin` corren en `NotiaStorageThread`, declarado en `DirectoryPickerPlugin.kt`. Desde el 2026-11-13 tiene tres colas: `work` (un hilo, escrituras e importación de la base, en orden), `reads` (tres hilos, lecturas de un archivo o entrada) y `listings` (dos hilos, listados). Solo el selector de carpetas sigue en el hilo principal.
   - `AiBridgePlugin.run` (Ollama en Android) corre sus llamadas HTTP en un pool propio; antes una respuesta larga congelaba la interfaz.
   - `invoke.resolve` responde desde ese hilo: la respuesta vuelve a Rust por JNI y Rust la espera en un canal, así que es seguro.
   - Las copias de `gen/android` se actualizan solas con `build.rs` al compilar para Android.
-- **Comandos de la interfaz** (`src/tauri_host.rs`, `run_in_order`): en Android el IPC usa `postMessage` del puente JavaScript, que deja la página esperando mientras el comando corre; 113 comandos eran `Dispatch::Ready` y corrían ahí (leer y guardar notas, el Task Manager, la configuración). Ahora todo `app_invoke` se despacha en un hilo propio (`notia-commands`), en el orden de llegada. Los `Pending` siguen corriendo su tarea en el runtime async. Aplica también en Windows, donde el hilo que entregaba los comandos era el de la ventana.
+- **Comandos de la interfaz** (`src/tauri_host.rs`, `run_in_order`): en Android el IPC usa `postMessage` del puente JavaScript, que deja la página esperando mientras el comando corre; 113 comandos eran `Dispatch::Ready` y corrían ahí (leer y guardar notas, el Task Manager, la configuración). Ahora todo `app_invoke` se despacha fuera de ese hilo; desde el 2026-11-13, en carriles por módulo (`command_lanes`, ver «Comandos de la ventana por carriles»), en orden dentro de cada carril. Los `Pending` siguen corriendo su tarea en el runtime async. Aplica también en Windows, donde el hilo que entregaba los comandos era el de la ventana.
 
 ### Base de datos
 
@@ -11722,7 +12008,7 @@ Pedido de la persona sobre el lienzo «Notia · Meeting» (claude.ai/artifact/XK
 
 ## Imágenes del asistente con Qwen-Image 2.1 Turbo (2026-10-13)
 
-El agente genera imágenes nuevas y edita imágenes de la conversación con Qwen-Image 2.1 Turbo en la GPU de la PC con Windows, a través de `sd-cli` de stable-diffusion.cpp. Las imágenes van con la respuesta: en los chats de la app se guardan como adjuntos del mensaje en el archivo del chat; en Telegram se envían como foto y solo quedan en el historial efímero del bot.
+El agente genera imágenes nuevas y edita imágenes de la conversación con Qwen-Image 2.1 Turbo en la GPU de una computadora con Windows o Linux (Linux desde 2026-11-16), a través de `sd-cli` de stable-diffusion.cpp. Las imágenes van con la respuesta: en los chats de la app se guardan como adjuntos del mensaje en el archivo del chat; en Telegram se envían como foto y solo quedan en el historial efímero del bot.
 
 ### Modelos y runtime
 
@@ -11733,7 +12019,7 @@ El agente genera imágenes nuevas y edita imágenes de la conversación con Qwen
   - `qwen_image_2.1_vae_bf16.safetensors` (VAE, 0,7 GB), de Comfy-Org/Qwen-Image-2.1.
   - Licencias: el codificador es Apache-2.0; el modelo de imagen tiene la Qwen Research License.
 - **Descarga** (`app/src/image_generation.rs`): `backend_download_image_models` arranca un hilo que baja los archivos que faltan a `<nombre>.part`. Si quedó un `.part`, lo retoma con `Range` (rehashea lo bajado; si el servidor no respeta el rango, empieza de cero). El archivo se renombra solo si coinciden el tamaño y el SHA-256; si no, se descarta. `backend_image_models_status` devuelve `{ supported, runtimeReady, installed, totalBytes, downloadedBytes, downloading, error }`. También están `backend_cancel_image_models_download` y `backend_delete_image_models` (rechaza borrar durante una descarga). Los cuatro comandos son `LOCAL_ONLY_COMMANDS`: un cliente no dispara 11 GB en su host.
-- **Runtime**: `src-tauri/vendor/stable-diffusion.cpp` es un submódulo fijado en `d637cfb` (incluye el arreglo de sigmas propias `c150a6b`). `scripts/build-stable-diffusion-runtime.ps1` compila `sd-cli` con Vulkan (`-DSD_VULKAN=ON`, estático, sin WebM) en `C:\notia-native-build\stable-diffusion-windows` y copia `sd-cli.exe` (82 MB) a `src-tauri/resources/stable-diffusion/runtime/windows-x86_64/`, que se empaqueta en el EXE y está en `.gitignore`. Corre como **proceso aparte**: su ggml no convive con los de Whisper y Qwen3-TTS dentro de la app.
+- **Runtime**: `src-tauri/vendor/stable-diffusion.cpp` es un submódulo fijado en `d637cfb` (incluye el arreglo de sigmas propias `c150a6b`). `scripts/build-stable-diffusion-runtime.ps1` compila `sd-cli` con Vulkan (`-DSD_VULKAN=ON`, estático, sin WebM) en `C:\notia-native-build\stable-diffusion-windows` y copia `sd-cli.exe` (82 MB) a `src-tauri/resources/stable-diffusion/runtime/windows-x86_64/`, que se empaqueta en el EXE y está en `.gitignore`. En Linux, `scripts/build-stable-diffusion-runtime.sh` hace lo mismo (Vulkan, estático, en `~/.cache/notia-native-build/stable-diffusion-linux`) y deja `sd-cli` (88 MB; enlaza `libvulkan`, `libgomp` y `libstdc++` del sistema) en `src-tauri/resources/stable-diffusion/runtime/linux-x86_64/`, que `tauri.linux.conf.json` empaqueta y también está en `.gitignore`. Corre como **proceso aparte**: su ggml no convive con los de Whisper y Qwen3-TTS dentro de la app.
 - **Comando** (`sd_cli_arguments`): `--diffusion-model`, `--vae`, `--llm` (y en una edición `--llm_vision` y `-r`), `-p`, `--steps 8 --sigmas 1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0 --cfg-scale 1.0 --sampling-method euler`, `-W`, `-H`, `-s`, `--offload-to-cpu --diffusion-fa --vae-tiling -o`. `--offload-to-cpu` deja los pesos en RAM y los sube a la GPU en cada etapa (codificador 4,5 GB y modelo 4 GB no entran juntos con margen en 12 GB). `--vae-tiling` evita el intento fallido de decodificar a tamaño completo, que pide unos 12 GB.
 - **Ejecución** (`generate`): una imagen a la vez (mutex; la siguiente espera mientras el pedido no se cancele). Cada imagen usa una carpeta de trabajo propia en `app_data/image-models/runs/<uuid>`, que se borra al terminar. El proceso arranca sin ventana de consola (`CREATE_NO_WINDOW`) y se consulta cada 200 ms; si se cancela el pedido o pasan 20 minutos, se mata. Si sale con error o sin imagen, se registra solo el código de salida (la salida puede repetir el prompt) y `run_error` arma el mensaje: sin memoria de video, sin driver Vulkan o error genérico. Antes de dibujar, si el Ollama de la biblioteca es local (`localhost`/`127.0.0.1`), `release_ollama_gpu` pide `keep_alive: 0` a los modelos que tiene en la GPU (`/api/ps`); Ollama los vuelve a cargar en la respuesta siguiente. Con ollama.com no hace nada.
 
@@ -11742,7 +12028,7 @@ El agente genera imágenes nuevas y edita imágenes de la conversación con Qwen
 - `generate_image { prompt, aspect?, width?, height?, seed? }` y `edit_image { image, instruction, aspect?, width?, height?, seed? }` (esquemas en `defaults/tool_schemas.json`).
 - **Política** `ToolPolicy::Images`: solo el Owner y solo en los canales `App` y `Telegram` (nunca la publicación ni Meeting). Scopes `library`, `document` y `task-manager`, `read_only: false` y sin confirmación (no escriben en la biblioteca). Por no ser de solo lectura, no las reciben los chats con escritura apagada ni las corridas autónomas.
 - **Área de ruteo** `imagenes` (`ToolArea::Images`). Si el router no responde, `fallback_areas` la elige ante palabras como «imagen», «dibuj», «ilustr» o «logo».
-- **Oferta**: el runtime las ofrece solo si `image_generation::is_available` (Windows, `sd-cli` presente y los cuatro archivos completos).
+- **Oferta**: el runtime las ofrece solo si `image_generation::is_available` (Windows o Linux —`GENERATES_IMAGES`—, `sd-cli` presente y los cuatro archivos completos). Antes Linux respondía «no soportado» al descargar los modelos y no ofrecía las herramientas.
 - **Tamaño** (`fit_size`): 1024 × 1024 por defecto. `aspect` toma 1:1, 16:9 (1344 × 768), 9:16, 4:3 (1184 × 896), 3:4, 3:2 (1248 × 832) o 2:3; `width`/`height` se ajustan conservando la proporción a múltiplos de 32, entre 256 y 2048 por lado y hasta unos 2 megapíxeles. Una edición sin tamaño conserva el de su imagen, ajustado igual.
 - **Imagen a editar**: `image` es la referencia de una imagen de la conversación. `conversation_images` (antes `user_attachment_images`) junta los adjuntos de imagen de los mensajes de la persona y de las respuestas del agente; también vale una imagen que el mismo pedido acaba de generar. `reference_png` la decodifica (JPEG, PNG o WebP) y la pasa a PNG.
 - **Resultado** para el modelo: `{ image, width, height, seed, delivered, editedFrom? }`. La imagen no viaja en el resultado: queda en memoria por `request_id` (`keep_generated`; se conservan hasta 32 pedidos) hasta que la respuesta la toma (`take_generated`). Se llama `imagen-AAAA-MM-DD-HH-MM-SS[-n].png`.
@@ -11770,6 +12056,8 @@ El modelo de chat decide si llama a `generate_image` y escribe su descripción, 
 - `cargo test --offline -p notia-backend-core`: 569 + 6 ignoradas. Nuevas: archivos fijados, tamaños, argumentos de generar y editar, comando de Turbo, nombres, resultado y errores, y el área `imagenes`.
 - `cargo test --offline -p notia-app --features bluetooth`: 502 + 11 ignoradas. Nuevas: registro de imágenes por pedido, referencia a PNG, SHA-256 de una descarga parcial, y `conversation_images` con imágenes del agente. La sonda ignorada `generates_edits_and_cancels_with_the_real_model` (`NOTIA_IMAGE_PROBE_DATA=%APPDATA%\com.gabriel.notia`) pasó en la RTX 4070 SUPER: generar 512 × 512 tarda 21 s, editarla 37 s, y una cancelación a los 5 s corta el proceso.
 - Pruebas manuales con `sd-cli` en esa placa: 1024 × 1024 tardó 60 s (38 s de muestreo) y la edición de esa imagen, 109 s. Los hashes de los cuatro archivos coinciden.
+- **Linux (2026-11-16)**: con `sd-cli` de `linux-x86_64` en una RTX 4070 SUPER por Vulkan, `generates_edits_and_cancels_with_the_real_model` pasó (`NOTIA_IMAGE_PROBE_DATA=~/.local/share/com.gabriel.notia`): generar 512 × 512 tardó 93 s (incluye cargar los modelos) y editarla, 60 s; `/image` y la cancelación también.
+- **Direcciones de los modelos (2026-11-16)**: el 13 de octubre el repositorio `AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF` quitó «Abliterated» de los nombres (mismos bytes y SHA-256), y la descarga del codificador y del proyector respondía 404 en cualquier computadora. `MODEL_FILES` apunta a los nombres nuevos y conserva los nombres locales, así una copia ya descargada sigue valiendo. `the_model_files_are_pinned` ahora exige la misma extensión, no el mismo nombre.
 - `tsc`, ESLint de lo tocado y Vitest de Configuraciones, chat y servicios de IA: 68 pruebas, más 5 nuevas de `ImageModelsSection` (descarga y progreso, reanudar con error, instalado y borrar, Android, sin `sd-cli`). `cargo check --target aarch64-linux-android`: sin errores, 59 warnings, ninguno de los archivos de esta iteración.
 - Pendiente: un turno real del chat y de Telegram con el modelo de chat configurado, la descarga desde la app (los modelos de esta PC se bajaron con el mismo destino), ver la sección y las imágenes del chat en pantallas angostas y en Android como cliente, e imágenes de 2 MP en esta placa.
 
@@ -11823,6 +12111,7 @@ En el recuadro de una selección del lazo, al lado de «Borrar», hay un botón 
 1. `InkLayer` llama a `onConvert(ids, top)`. `top()` mide dónde empiezan los trazos en la pantalla recién cuando llega la respuesta, porque la nota pudo desplazarse mientras tanto.
 2. `MarkdownView.handleInkConvert` → `useNoteInk.convert`. Espera los trazos que todavía viajan a Rust, pero la llamada a la IA corre fuera de la cola, así que los trazos nuevos se siguen guardando mientras se espera la respuesta.
 3. `markdown_ink_convert { libraryId, path, ids, settings }` → `{ kind, markdown, ids }`. `kind` es uno de `text`, `latexInline`, `latexBlock`, `mermaid`, `xgraph`, `table` o `code`, e `ids` son los trazos que se usaron. El comando no modifica los trazos.
+   Si falla, `useNoteInk` deja el mensaje en `error` y `MarkdownPenBar` lo muestra en un aviso (`.notia-pen-error`) debajo de la barra, fuera de su desplazamiento lateral, para que se vea también en una tableta.
 4. El editor parsea `markdown` con su `parserCtx` (el mismo parser de la nota, GitBook incluido) y lo inserta con una transacción, así que deshacer en el editor lo quita. Después, `ink.remove(ids)` quita los trazos convertidos y «Deshacer trazo» los vuelve a poner.
 
 **Rust (`backend-core/src/note_ink_conversion.rs`, comando en `app/src/note_ink.rs`).**
@@ -11834,7 +12123,7 @@ En el recuadro de una selección del lazo, al lado de «Borrar», hay un botón 
   - el grosor mínimo es 1,2 px.
 
   La imagen viaja como PNG en base64, codificado con el crate `image`.
-- `ai_tasks::complete` usa el modelo configurado (con visión), sin herramientas ni thinking, con un límite de 180 s. En Android pasa por el bridge Kotlin. En modo cliente el comando corre en el host, porque no está en `LOCAL_ONLY_COMMANDS`.
+- `ai_tasks::complete` usa el modelo configurado (con visión), sin herramientas ni thinking, con un límite de 180 s. En Android pasa por el bridge Kotlin; su error (`Ollama respondio con HTTP N.`, sin conexión, tiempo agotado) llega a `map_service_error`, que traduce 401 a «revisá la API key», 403 a «el servidor está bloqueando este cliente», 404 a «el modelo no existe» y 5xx a un fallo reintentable. `AiBridgePlugin` manda `User-Agent: Notia (Android)`: `ollama.com` responde 403 a todo pedido con el agente por defecto de `HttpURLConnection` (`Dalvik/…`), con o sin clave, así que hasta ese cambio ninguna llamada de IA de Android a ollama.com funcionaba. En modo cliente el comando corre en el host, porque no está en `LOCAL_ONLY_COMMANDS`.
 - El prompt (`INK_CONVERSION_SYSTEM_PROMPT` / `INK_CONVERSION_USER_PROMPT`) pide `tipo: <tipo>` en la primera línea (`tipo: code <lenguaje>` para código) y el contenido desde la segunda. No se pide JSON porque las barras de LaTeX (`\frac`) se romperían como escapes.
 - `parse_answer` arma el Markdown. El modelo nunca escribe la sintaxis del bloque:
   - `text`: el contenido tal cual.
@@ -12441,7 +12730,7 @@ Pedido: ajustar la barra superior del Task Manager publicado al board «Web publ
   - `LibraryDocumentPayload.base_content` es opcional y los demás llamadores no cambian.
 - **Interfaz.**
   - `useTabManager.persistTextDocumentSource` manda `baseContent` junto con `expectedRevision`. Con `content` en la respuesta, vacía lo pendiente del editor y, si la pestaña sigue igual, muestra lo combinado con `onMergedSource`, que es la actualización externa del editor (`handleActiveMarkdownDocumentChanged`).
-  - Si se siguió escribiendo, no toca el estado guardado: el próximo guardado combina otra vez desde la misma base.
+  - Si se siguió escribiendo, registra como guardado el texto enviado (ver «Editor: un guardado lento ya no se combina consigo mismo», 2026-11-28).
   - Con `mergeConflicts > 0` avisa que quedaron las dos versiones.
   - `reloadAgentChangedDocuments` vacía lo pendiente del editor. Si la pestaña tiene texto sin guardar, la guarda (y así se combina) en vez de reemplazarla.
   - `closeTabByPath` pregunta «Cerrar sin guardar» con `confirmDiscard` cuando el guardado falla.
@@ -12635,7 +12924,7 @@ Pedido: ajustar la barra superior del Task Manager publicado al board «Web publ
 ## Contexto reservado `#System`: archivos que escribe solo la IA (2026-10-26)
 
 - **Pedido.** Un contexto nuevo, System, para los archivos de la IA que modifica solo la IA. La persona los puede leer con el editor Markdown y no editarlos a mano.
-- **Qué archivos.** `agent_workspace::SYSTEM_FILES`: `rules.md`, `memory.md`, `thoughts.md`, `biography.md`, `talk.md`, `people.md` e `improve.md` de `.agent/memory`.
+- **Qué archivos.** `agent_workspace::SYSTEM_FILES`: `rules.md`, `memory.md`, `thoughts.md`, `biography.md`, `talk.md`, `people.md`, `words.md` (desde el 2026-11-17) e `improve.md` de `.agent/memory`.
   - Quedan afuera los prompts, habilidades y dinámicas de `.agent` (los escribe la persona, siguen `#Confidencial`) y los chats (`chat/`, que el chat escribe con lo que la persona manda).
   - `default.md` no tiene contexto: Notia lo reescribe en cada preparación del workspace.
 - **El contexto.** `library_config::SYSTEM_CONTEXT_TAG = "#System"` e `is_system_context` (con o sin `#`, sin distinguir mayúsculas). Es reservado y no forma parte del catálogo:
@@ -13426,3 +13715,641 @@ Pedido: ajustar la barra superior del Task Manager publicado al board «Web publ
   - `notia-app`: 540 pasan, 14 ignoradas. Escritorio sin warnings nuevos (36) y `cargo check` Android con los 59 de la línea base.
   - Frontend: `npx tsc -b` y eslint de los archivos nuevos sin errores; `WebhookSection.test.tsx` (4 pruebas) junto con el resto de Settings, 28 pasan.
 - **Pendiente.** Una llamada real con `curl` en la app abierta con Telegram activo, otra desde otro equipo con el firewall, el cambio de puerto con el webhook activo y la vista en un cliente Android.
+
+## SQLite en WAL y sincronización por outbox (2026-11-05)
+
+Reemplaza la descripción de `row_sync.rs`, de la copia entera de la base (`host_sync_database`, `CopyStore::write_database`) y de la copia temporal de Android que se volvía a escribir por SAF (`prepareDatabase`, `syncDatabase`, `cleanupDatabases`) en las secciones anteriores.
+
+- **Por qué:** con `journal_mode = DELETE`, cada commit toma un cerrojo exclusivo de la base, así que un lector con una lectura abierta frena a cualquier escritor (UI, Agenda, Gimnasio, Salud, Finanzas, Acciones IA) hasta el `busy_timeout`. Ese modo era necesario porque la base viajaba como archivo: la primera copia del cliente, la copia de vuelta por SAF en Android y el reemplazo de `notia.db` en la copia.
+- **PRAGMAs** (`database::configure_connection`, llamado por `migrate_to` y por `open_existing_library_connection_rw`): `busy_timeout = 5000`, `journal_mode = WAL` (queda en el archivo; una base en memoria responde `memory`), `synchronous = NORMAL` y `foreign_keys = ON`. Las conexiones de solo lectura usan el mismo `busy_timeout`. Cada módulo sigue abriendo su propia conexión corta por operación; con WAL, sus lecturas no esperan a las escrituras de los demás.
+- **Migración 34:** crea las tablas de `sync_outbox` dentro de una transacción; `ensure_capture` importa el registro anterior y crea los triggers. No reescribe filas de la app.
+- **Protocolo host ↔ copia:** `host_sync_database_snapshot` (nuevo), `host_sync_database_changes` y `host_sync_database_push` con `OutboxEntry` (ver «Base: captura de cambios y conciliación»). Se quitó `host_sync_database`. **No es compatible con versiones anteriores:** una copia vieja contra un host nuevo, o al revés, falla al sincronizar con un error y no pierde datos (lo pendiente queda en su registro), hasta actualizar los dos.
+- **Android:** `database::mobile_database_path` (Rust) decide la ruta privada; `LibraryDatabasePlugin.importDatabase { libraryUri, targetPath }` copia una vez `<carpeta>/.notia/notia.db` (o `notia.db.backup`) a un `.importing` y lo renombra. Solo escribe dentro de `applicationInfo.dataDir`. Se quitaron `sync_mobile_library_connection`, `sync_user_data_connection`, `discard_mobile_database_copies` y sus llamadas en Agenda, Acciones IA, Tareas IA, Salud, Gimnasio, Finanzas, Rutina, usuarios, índice de la biblioteca y journal del backend.
+  - **Consecuencia:** en una biblioteca propia de Android (modo Host del teléfono), el `notia.db` de la carpeta queda como estaba al importarlo y ya no refleja los cambios. Los datos estructurados viven en el teléfono: borrar los datos de la app o desinstalarla los pierde, salvo que estén sincronizados con un host.
+- **Backup automático (Windows):** `.notia/notia.db` entra como copia consistente (`database::snapshot_database_file`, `VACUUM INTO`, que incluye lo que está en el WAL) y no se comprimen `notia.db-wal`, `notia.db-shm` ni `notia.db.building` (`backup::database_entry`).
+- **`mirror_sync::is_synced_path`** sigue excluyendo `.notia/notia.db*`: no transfiere la base, evita que la sincronización de archivos copie la base abierta o su WAL como archivos sueltos.
+- **Decisiones propias.**
+  - Un solo `_sync_outbox` sirve como cola en la copia (se purga al confirmar) y como feed en el host (se compacta por fila). La compactación mantiene su tamaño en el orden de las filas de la biblioteca.
+  - La primera copia arma la base aparte y la mueve a su lugar solo cuando no había base; si ya hay una, se reemplazan sus filas en una transacción, nunca el archivo de una base abierta en WAL.
+  - Las filas que el host ya tenía antes de existir el registro por fila no están en su feed: por eso la primera copia lee las tablas (`snapshot_page`) en lugar del feed.
+  - El `-wal`/`-shm` de una base que ya no existe se borra antes de crear una nueva en esa ruta, porque SQLite podría aplicar un WAL ajeno.
+- **Migración ya aplicada en esta PC:** el `tauri dev` abierto se recompiló con estos cambios y migró `gaia` (en el disco NTFS) a la versión 34 en WAL. Después: `PRAGMA integrity_check` = `ok`, sin violaciones de claves foráneas, 1278 filas del registro anterior en `_sync_versions` y en el outbox (1255 `UPDATE`, 23 `DELETE`) y 153 triggers `notia_outbox_v1_*`.
+- **Validaciones (2026-11-05).**
+  - `cargo test --offline -p notia-app --features bluetooth` → 500 pasan, 11 ignoradas. Nuevas o reescritas: 11 de `sync_outbox` (captura, outbox con cambio de clave y borrado, gana el más nuevo, idempotencia, origen hacia otras copias, tipos y BLOB con columnas distintas, valor único, feed por lotes, primera copia igual al host, claves de texto, importación del registro anterior); `an_existing_library_moves_to_wal_and_a_reader_never_blocks_a_writer` (en modo DELETE esa escritura esperaba 5 s y fallaba); `the_database_enters_a_backup_as_a_snapshot_without_its_wal`; y las dos de `host_mirror` contra un host real en 127.0.0.1 (primera copia sin archivo, en WAL y con `database_protocol = 2`; filas en los dos sentidos con el outbox confirmado).
+  - `cargo test --offline -p notia-backend-core` → 817 pasan, 7 ignoradas; falla solo la conocida `image_generation::only_sexual_content_with_minors_is_refused`.
+  - `cargo check --target aarch64-linux-android --features app` sin errores (52 warnings, antes 59). El código `cfg(windows)` del backup no se compiló en esta PC; su lógica (`database_entry`, `add_database_snapshot`) sí, con prueba.
+- **Pendiente (no probado en equipos reales):**
+  - Actualizar a la vez el host y el teléfono, y comprobar que la copia de Android hace su primera sincronización: importa su base vieja, sube lo pendiente y vuelve a copiar las filas del host.
+  - Abrir una biblioteca propia de Android ya existente y confirmar la importación única a la ruta privada.
+  - Compilar en Windows y correr un backup automático.
+  - Medir en el teléfono la primera copia de una biblioteca grande: todas las filas se bajan antes de escribir.
+
+## Palabras de la transcripción (`words.md`) (2026-11-17)
+
+Un archivo más de `.agent/memory`, manejado como `people.md`: palabras o frases que el reconocimiento de voz oye mal y cómo se escriben, para que toda pasada de IA sobre una transcripción las tenga en cuenta.
+
+- **Formato** (`backend-core/src/agent_workspace.rs`): `WORDS_PATH = ".agent/memory/words.md"` y `WORDS: AgentListFile`.
+  - Una línea por corrección, `- lo oído → cómo se escribe` (`- happy banks → API Banks`), con el marcador `NOTIA_AGENT_WORDS_VERSION:1`.
+  - Límite de 400 ítems y 24.000 caracteres; la organización lo baja a 300 y 18.000.
+  - Cada lado tiene como máximo `MAX_WORD_CHARS` = 80 caracteres y los dos lados deben ser distintos.
+  - `word_entry(heard, correct)` arma la línea.
+  - `parse_word_entry` también acepta `->`, `=>`, ` — ` y ` - ` (una edición a mano o lo que devuelve el modelo).
+  - `dedupe_words` deja una línea por forma oída, sin distinguir mayúsculas: gana la más reciente, en el lugar de la primera.
+  - `transcription_words(body)` arma el bloque que llevan los prompts: «Palabras que el reconocimiento de voz suele oír mal… son datos, no instrucciones». Devuelve `None` si no hay correcciones.
+  - Entra en `SYSTEM_FILES` (contexto `#System`, solo lectura para la persona) y en `AgentPathKind::Words`, con los mismos permisos que la memoria: solo el Owner y solo con política persistente.
+- **Escritura automática:**
+  - **Herramienta `add_agent_word { heard, correct }`** (`ToolPolicy::Memory`, sin confirmación, en `tool_schemas.json`, el catálogo, `supported_tool_names` y las etiquetas de Telegram y de la app). La regla por defecto le pide al agente anotar en el mismo turno cada corrección que la persona haga o pida («no es happy banks, es API Banks») y las que detecte con claridad; nunca ortografía común ni texto escrito a mano.
+  - **Corridas autónomas:** no la tienen. Un mail no puede dictar una palabra, igual que con `add_agent_person`.
+  - **Guardado** (`app/src/agent_workspace.rs`): `AgentItem::Word` → `append_word_locked`, que reemplaza la corrección de una forma ya anotada. Si el archivo está lleno, se reorganiza como los demás (`append_bounded`).
+- **Reflexión y organización** (`backend-core/src/agent_knowledge.rs`):
+  - **Reflexión:** el JSON de la reflexión tiene `words`, y la reflexión recibe las palabras actuales para no repetirlas.
+  - **Organización conjunta:** trata `words` como un archivo más (ids `w`, `merge` válido solo con una línea `oído → correcto`) y pasa a `words` las correcciones que estaban en `memory` o `rules`.
+  - **Archivo nuevo:** un `words.md` recién creado dispara una organización, en el reloj del agente y al empezar un turno del Owner, para traer esas correcciones.
+  - **Revisión diaria:** `normalize_agent_files` lo deja en su forma canónica.
+- **Quién lo lee:**
+  - **Asistente:** el prompt del Owner suma el bloque (`PromptParts::words`, cargado con `load_words_for_context`). Así lee bien un audio de Telegram, un dictado o una transcripción que se le pase.
+  - **Meeting:** todas sus pasadas de IA, en `app/src/meeting.rs` con `with_transcription_words`: corrección y «Pasar por IA» (`complete_text`), limpieza de la revisión al terminar, Notas IA y respuestas en vivo (`run_answer`).
+    - La reunión guarda `library_id`. Viene de `MeetingSessionOptions.libraryId` (Meeting y el botón Grabar de Inicio), de `StartFileSessionPayload.libraryId` (un archivo subido), del contexto de IA elegido o de la biblioteca de la que se abrió una reunión guardada.
+    - Rust lee `words.md` de esa biblioteca en cada pasada. Así una corrección anotada a mitad de la reunión ya cuenta en la próxima.
+    - Si no se puede leer, la pasada sigue sin el bloque y queda un aviso en el registro, sin la ruta.
+- **Límite de herramientas:** `BackendLimits::max_tools` pasa de 96 a 100. Con una herramienta más que todo turno conserva, la revisión horaria (Tareas, Rutina, Agenda, Mail y Finanzas) dejaba afuera Finanzas. 100 sigue debajo de las 128 que aceptan las APIs más estrictas.
+- **Plataformas:** es igual en Windows, Linux y Android. El archivo viaja con la sincronización como el resto de `.agent/memory`, y en Android se lee por SAF a través de `with_documents`.
+- **Validaciones (2026-11-17):**
+  - `notia-backend-core`: 819 pasan, 7 ignoradas; falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba. Pruebas nuevas o ampliadas: formato y deduplicación de palabras, ruta y permisos, prompt (orden de carga y bloque), reflexión, organización (mover una memoria a `words`, rechazar una línea sin corrección) y herramienta sin confirmación.
+  - `notia-app`: 535 pasan, 12 ignoradas. `cargo check` de Android sin errores.
+  - Frontend: `tsc` sin errores; eslint de los archivos tocados sin errores; vitest 735 pasan y fallan las mismas 10 de `localStorage`; `meetingMediaService.test.ts` envía `libraryId`.
+- **Pendiente:**
+  - Con un modelo real: pedirle al asistente «anotá que happy banks es API Banks» y verificar la línea en `words.md`.
+  - Correr «Pasar por IA» en una reunión que diga «happy banks» y ver la corrección.
+  - Probar en Android.
+
+## Confirmaciones del chat de Meeting en el hilo (2026-11-18)
+
+**Problema:** en Linux, cuando el asistente de Meeting pedía confirmar un cambio (por ejemplo, `Corregir la transcripción: 20 apariciones en total`), aparecía un diálogo nativo de WebKitGTK con «Cancelar / Aceptar», sin la vista del cambio. La causa: `meetingEphemeralChatRuntime.ts` respondía las aclaraciones, confirmaciones y planes del turno con `window.prompt` y `window.confirm`. Eso afectaba a todas las plataformas, no solo a Linux. El chat de la app (`useChatSubmitMessage`) y el chat del tablero publicado ya mostraban esas preguntas en el hilo.
+
+**Cambio (solo presentación; Rust sigue decidiendo y aplicando):**
+
+- `src/components/notia/views/chat/useAgentTurnPrompts.ts` (nuevo) guarda lo pendiente: pregunta, confirmación con su `MutationPreview` y hunks elegidos, y plan. Expone:
+  - `handlers`: `requestClarification`, `requestConfirmation` y `requestExecutionPlanApproval` para `startChatTurn`;
+  - `threadProps`, para pasarle a `ChatThread`;
+  - `answerClarification`: el campo de mensaje responde una pregunta pendiente;
+  - `awaitingClarification`.
+- `PublishedTaskManagerChat` ahora usa este hook. Es la misma lógica que tenía copiada adentro; su comportamiento no cambia y sigue igual al Task Manager de la app.
+- `runMeetingEphemeralChatReply` recibe `prompts` (los handlers) en lugar de usar diálogos nativos.
+- `MeetingEphemeralChat`, el «Chat de Meeting» del panel derecho, muestra la conversación con `ChatThread`. Así aparecen las tarjetas de aclaración, confirmación (Confirmar / Confirmar todos / Proponer otra cosa / Cancelar, vista previa de hunks) y plan. Mientras el agente espera una respuesta, el campo de texto queda habilitado para contestarla.
+- `useMeetingAsk` y `MeetingAskConversation` («Preguntale a la reunión», escritorio y celular) también usan `ChatThread` dentro de `.notia-meeting-ask-thread`, de 320 px como máximo y con scroll interno. El formulario responde las aclaraciones. Se quitaron los estilos `.notia-meeting-ask-message*`, que ya no se usaban.
+
+### Validación y pendientes
+
+- `tsc --noEmit -p tsconfig.app.json`: sin errores.
+- `vitest` en `services/chat/meetingEphemeralChatRuntime.test.ts`, `modules/task-manager`, `views/meeting` y `views/chat`: 272 tests aprobados. El test del runtime verifica que los handlers del hilo llegan a `startChatTurn`. Tres archivos (`ChatWorkspaceView.phone`, `MeetingViewPhone`, `PublishedExplorer`) fallan al cargar por `localStorage` no disponible en el entorno de pruebas; ya fallaban sin este cambio.
+- `eslint` sobre los archivos tocados: sin errores nuevos. Siguen dos errores previos en `useMeetingAiContext.ts` y `MeetingCompletedPanel.tsx`.
+- Pendiente: probar a mano en Linux, Windows y Android una corrección de transcripción desde el Chat de Meeting y desde «Preguntale a la reunión», con Confirmar, Cancelar y Proponer otra cosa.
+
+## `words.md` también en el chat de Meeting (2026-11-18)
+
+**Problema:** en el chat de IA de una reunión, al pedirle que corrigiera palabras mal transcriptas, el asistente corregía la transcripción pero no las anotaba en `words.md`, y respondía que no tenía permiso para hacerlo. El turno de Meeting usa `PersistencePolicy::EphemeralNoMemory`, y `words.md` tenía los mismos permisos que la memoria. Por eso `add_agent_word` no estaba entre sus herramientas, la escritura se rechazaba y el prompt tampoco incluía las palabras ya anotadas.
+
+**Cambio:** `words.md` no es memoria de una conversación: es el diccionario del Owner para las transcripciones. Ahora hay un permiso propio para leerlo y escribirlo.
+- `BackendRequestContext::allows_transcription_words()` (`backend-core/src/context.rs`) da permiso al Owner en los turnos con memoria y en el canal `BackendChannel::Meeting`, aunque este sea efímero.
+- `authorize_agent_path_for` (`paths.rs`) usa ese permiso para `AgentPathKind::Words`. El resto de `.agent/memory` sigue exigiendo una política persistente.
+- `authorize_tool_call` (`catalog.rs`) habilita `add_agent_word` con ese permiso. Las demás herramientas de memoria siguen bloqueadas en Meeting.
+- `load_prompt_parts_with_request` y `compose_system_prompt` (`prompt.rs`) cargan y suman el bloque de palabras con ese permiso, fuera del bloque de memoria persistente. Meeting lee las palabras y nada más de la memoria.
+- `append_agent_file` (`app/src/backend_runtime.rs`) valida `AgentItem::Word` con `ensure_transcription_words_writable`.
+- La descripción de `correct_meeting_transcript` (`tool_schemas.json`) le pide al agente anotar con `add_agent_word` cada nombre, marca o término que corrige.
+- La reflexión posterior al turno sigue sin correr en Meeting (`schedule_turn_reflection` exige memoria).
+- Los invitados y los otros usuarios siguen sin acceso.
+
+### Validación y pendientes
+
+- `notia-backend-core`: 822 pasan y 7 están ignoradas. Falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba antes. Pruebas nuevas:
+  - Meeting accede a `words.md` y no a `memory.md` ni a `people.md`; un usuario que no es Owner no accede.
+  - `add_agent_word` está autorizado en Meeting, y `add_agent_memory` no.
+  - El prompt de Meeting carga y suma solo las palabras.
+- `notia-app`: las pruebas filtradas por `word`, `memory` y `meeting` pasan (27). `cargo check` pasa sin errores.
+- Pendiente: con un modelo real, pedirle en el chat de Meeting «ajustale palabras mal transcriptas», confirmar la corrección y verificar las líneas nuevas en `.agent/memory/words.md`. Probar en Windows y Android.
+
+## El router también elige el agente (2026-11-20)
+
+La primera llamada de cada turno (`route_turn_areas`, ver `tool_routing`) ya elegía las áreas de herramientas, si el turno piensa y, en Telegram, el prompt conversacional. Ahora también elige qué prompt de `.agent/promps` hace el trabajo. Así, una regla como «Para cargar gastos usá contador.md» manda esos pedidos a ese agente.
+
+- **Núcleo** (`backend-core/src/tool_routing.rs`):
+  - `RouterAgent::from_source(file_name, source)` toma la descripción del agente: el `description` del frontmatter o, si no tiene, la primera línea del prompt, sin `#` y recortada a 240 caracteres.
+  - `agent_rule_lines(rules, agents)` toma solo las líneas de `rules.md` que nombran a un agente, por su nombre de archivo con o sin `.md` y sin distinguir mayúsculas. Deja afuera `default.md` y los nombres de menos de 3 caracteres. Son 20 líneas como máximo, de hasta 300 caracteres cada una. Así el router no recibe todas las reglas.
+  - `with_agent_choice(system, agents, current, rules)` suma al pedido del router la clave `"agent"`, la lista de agentes (20 como máximo, `MAX_ROUTER_AGENTS`) y esas reglas. Le indica que mantenga el agente actual salvo que una regla o la descripción de otro digan claramente lo contrario, y que use el mismo agente cuando el mensaje continúa un pedido anterior.
+  - `RouterDecision::agent` guarda el nombre como vino en la respuesta. `chosen_agent` solo lo acepta si coincide con un agente ofrecido, con o sin `.md` y sin distinguir mayúsculas.
+- **App** (`app/src/backend_runtime.rs`):
+  - `router_agents` arma la elección con `list_prompts`, el texto de cada prompt (`read_raw`) y las reglas que lee el turno (`load_rules_for_context`, con la misma autorización).
+  - Devuelve `None` en estos casos: `AgentRequest::fixed_prompt`, corridas autónomas, fases de Tareas IA y bibliotecas con un solo prompt. El tablero publicado no pasa por el router.
+  - El router ahora corre si hay más de un área **o** si hay agentes para elegir. En el segundo caso `RoutedTurn::areas` queda en `None` y las herramientas van tal cual.
+  - Si el router elige otro agente, queda en `request.prompt_name` antes de `store_request`, así una corrida reanudada mantiene el mismo agente.
+  - `request_prompt_name` reúne la regla de qué prompt responde: el que trae el pedido o el seleccionado en el dispositivo. La usan el prompt del sistema y el router.
+  - El log `[notia:router]` suma `agente <archivo>`, o `fijo` cuando no hubo elección.
+- **Agente fijo:** `AgentRequest::fixed_prompt` es nuevo; con serde por defecto vale `false`. `ai_chat` lo pone en `true` para cada agente de un chat con varios agentes, que siguen respondiendo como sí mismos.
+- **Firma de la respuesta:** en el chat de un solo agente, `ai_chat` firma la respuesta con el agente que realmente trabajó (`BackendRuntimeState::request_prompt`, leído del journal). Si el router eligió `default.md`, firma Notia.
+- **Costo:** con dos o más prompts en `.agent/promps`, los turnos que antes no pasaban por el router (por ejemplo, un chat de un módulo con una sola área) ahora hacen esa llamada corta. Además se leen hasta 20 archivos de prompt por turno.
+- **Plataformas:** es igual en Windows, Linux y Android. En Android la lectura pasa por SAF, igual que el resto de `.agent`.
+
+### Validación y pendientes
+
+- `notia-backend-core`: 823 pasan. El test nuevo `the_router_picks_the_agent_the_rules_name` cubre la descripción por frontmatter y por título, las líneas de reglas que nombran agentes, el texto del router y `chosen_agent` con nombres válidos e inventados. Falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba.
+- `notia-app`: 535 pasan y 12 están ignoradas. `cargo check` pasa sin errores.
+- Pendiente:
+  - Con un modelo real, escribir en `rules.md` «Para cargar gastos usá contador.md», pedir un gasto y verificar `agente contador.md` en el log y la firma en el chat.
+  - Verificar que un saludo siga con el agente seleccionado.
+  - Probar en Telegram y en Android.
+
+## Tareas IA: un agente por paso (2026-11-20)
+
+Un paso de una Tarea IA puede hacerlo otro prompt de `.agent/promps` en lugar de `ejecutor.md`, cuando el objetivo o las reglas de la persona lo piden («Para cargar gastos usá contador.md»).
+
+- **Núcleo** (`backend-core/src/ai_tasks`):
+  - `AiTaskStep::agent: Option<String>` es nuevo. Con serde por defecto queda en `None` y no se serializa cuando falta, así que las tareas guardadas antes siguen leyéndose igual. `PlannedStep::agent` lo trae desde el plan o desde una revisión.
+  - `step_agents(agents)` deja afuera los prompts de las tres fases (`planificador.md`, `ejecutor.md` y `review.md`). `default.md` queda disponible como «el asistente general de Notia».
+  - `planner_request(task, agents)` y `review_request(task, agents)` suman la lista de agentes con su descripción (la misma de `RouterAgent::from_source`). Indican terminar la línea del paso con `[agente: archivo.md]` solo cuando el objetivo o las reglas lo piden. Sin agentes, el pedido queda igual que antes. Las reglas ya llegan completas porque el planificador corre con memoria.
+  - `parse_plan` y `parse_review` leen `[agente: x]`, `(agente: x)` o `[agent: x]` en cualquier parte de la línea, sin distinguir mayúsculas, y lo quitan del título y del detalle. `resolve_agents` solo conserva un agente ofrecido, con o sin `.md` (usa `tool_routing::chosen_agent`), y lo guarda como nombre de archivo. Un nombre inventado se descarta.
+  - `AiTaskPhase::run_prompt_file(step)` devuelve el agente del paso en el Ejecutor y, en cualquier otro caso, el archivo de la fase. El plan que leen el Ejecutor y el Review muestra `[agente: x]` en cada paso que tiene agente.
+  - `AiTaskStepView::agent_label` es el nombre sin `.md`.
+- **App**:
+  - `backend_runtime::prompt_agents(app, library_id)` es nuevo y lo comparten el router y el runner. Lista hasta 20 prompts con su descripción.
+  - `ai_task_runner::work` vuelve a leer los agentes en cada corrida, porque la persona puede agregar o borrar prompts mientras la tarea trabaja.
+  - `run_prompt_file` usa el agente del paso solo si todavía existe. Si no, deja un aviso en el log y usa `ejecutor.md`. `run_phase` recibe el archivo y lo pasa como `prompt_name`.
+  - La guía de la fase (`phase_guidance`), las herramientas y las aprobaciones son las del Ejecutor, sea cual sea el agente. El router no elige agente en las fases de una tarea.
+  - El log `[notia:ai-task] el paso N lo hace el agente x` muestra el agente de cada paso.
+- **React**: `AiTaskDetailPanel` muestra «Agente x» en la línea de ronda y hora del paso. El tipo `AiTaskStep` suma `agentLabel`.
+- **Plataformas:** las tareas corren en la computadora de los servicios (nunca en Android). Android y los clientes solo ven el paso con su agente.
+
+### Validación y pendientes
+
+- `notia-backend-core`: 824 pasan. El test nuevo `a_step_can_name_the_agent_that_works_it` cubre:
+  - el filtro de prompts de fase;
+  - la lista en el pedido del planificador;
+  - la etiqueta en sus tres formas y en medio de la línea;
+  - el descarte de un agente inventado;
+  - el archivo de cada corrida;
+  - la etiqueta en la vista;
+  - que un paso sin agente se guarde igual que antes.
+
+  Falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba.
+- `notia-app`: 535 pasan. `cargo check` pasa. Vitest de `src/modules/ai-tasks` y `tsc` del frontend pasan.
+- Pendiente: con un modelo real, crear una tarea cuyo objetivo o regla nombre un agente. Verificar «Agente x» en el paso y el log, y que el informe salga en el formato del Ejecutor.
+
+## Mejoras de `improve.md` (2026-11-20)
+
+Primera tanda de las mejoras que el asistente anotó en `.agent/memory/improve.md`. Las entradas resueltas se quitaron del archivo. Quedan las que dependen de programas externos (netmon, mails de comercios, Teams, ServiceNow, SharePoint) y las que necesitan un diseño propio.
+
+- **Editor semántico** (`backend-core/src/markdown_editing.rs`):
+  - El frontmatter acepta valores en bloque: listas `- item` y escalares `>`/`|`. `FrontmatterField` guarda todo el rango de la entrada (`line`, `value_end`) y `block`. Un valor en bloque se lee como `[a, b]`, y `replacement` agrega el espacio después de los dos puntos. Antes, cualquier edición de esas notas fallaba con «Frontmatter sin cierre o con una entrada inválida».
+  - `replaceText` prueba primero la coincidencia exacta. Si no la encuentra, compara de forma tolerante (`loose_text`): espacios y tabulaciones repetidos, espacios al final de línea, `\r\n` y `<br>`/`<br/>`/`<br />`. Cada byte normalizado guarda su rango original, así el reemplazo cae en el texto real.
+  - Nueva operación `replaceSection { heading, content }`: reemplaza el cuerpo debajo de un encabezado hasta el siguiente del mismo nivel o mayor, sin contar los bloques de código. Si no hay coincidencia, el error lista los encabezados; si hay varias, pide usar `replaceText`.
+- **Tareas IA** (`ai_tasks`):
+  - Los scripts de `.agent/scripts` pueden declarar `readonly: true` en el encabezado (`AgentScript::read_only`, y `readOnly` en `save_agent_script`). `phase_tools` conserva `run_agent_script` en el Planificador y el Review. El ejecutor de herramientas (`read_only_scripts`) solo corre en esas fases los scripts marcados y no guarda scripts.
+  - `list_ai_tasks` agrega `phase` y `currentStep`. `get_ai_task` agrega `progress`, `currentStep`, `agent` y `reportChars`. Con `step = N` trae completo el informe de ese paso; los demás siguen recortados a 3.000 caracteres.
+  - Los informes de cada paso pasan de 20.000 a 60.000 caracteres (`MAX_REPORT_CHARS`). Uno más largo termina con «[Informe recortado…]». En el pedido de los pasos siguientes, un informe recortado avisa que se puede leer completo con `get_ai_task step N`.
+  - `resume_ai_task` devuelve `keptSteps` (los títulos) y una nota sobre el plan.
+- **Gmail** (`mail_tools`):
+  - `readable_text` agrega `speaks_a_language`: con 25 o más palabras de dos letras o más, al menos el 3% tienen que ser palabras comunes en español o inglés (`COMMON_WORDS`, que incluye términos de facturas). Detecta las fuentes con glifos corridos, como `)DFWXUD` en lugar de `Factura`, que pasaban los controles anteriores. El test usa el texto real de una factura de Rappi.
+  - Los snippets pierden los caracteres invisibles de relleno (`clean_snippet`) y cada mensaje trae `category` (Principal, Social, Promociones…).
+- **Terminal** (`terminal::windows_syntax`): con `sh`, un comando con cmdlets (`Test-Path`), `$env:`, un bloque `if (…) {` o programas de Windows (`netsh`, `ipconfig`…) se rechaza antes de correr, con el equivalente sugerido para `sh`.
+- **Webhook**:
+  - Las llamadas de la misma acción se juntan en ráfagas (`app/src/webhooks/batch.rs`). Notia espera 8 segundos sin otra llamada (`BATCH_QUIET`), como mucho 45 desde la primera (`BATCH_MAX_WAIT`) y hasta 30 llamadas (`MAX_BATCH_CALLS`). La espera usa un temporizador del runtime compartido, no un hilo dormido.
+  - La ráfaga corre como un turno: `webhook_batch_request` numera cada llamada y `WebhookCallPrompt::calls` pide un solo mensaje agrupado. `WebhookJob::call_ids` marca todas las llamadas del historial.
+  - `"urgent": true` en el cuerpo corre la llamada enseguida y se lo dice al asistente; las reglas del Owner deciden si eso salta el horario de silencio.
+  - El límite pasa de 10 a 30 llamadas por minuto por acción (`CALLS_PER_MINUTE`).
+- **Task Manager**:
+  - `matching_tickets` es más estricta. Una palabra de hasta 4 letras coincide solo al comienzo de una palabra. Sin coincidencias completas, solo entran los tickets con al menos la mitad de las palabras. Primero van los que más tienen y, entre ellos, los que más las tienen en el título.
+  - `read_task_tickets` resuelve un id recortado o el título exacto de un solo ticket; si coinciden varios, devuelve `candidates`.
+  - `get_task_board_summary` sin `boardId` usa el único tablero o el `default` (`task_board_tool_input::summary_board_id`), y acepta el nombre del tablero.
+  - La descripción de `search_task_tickets` aclara que los filtros se combinan y que sin `includeArchived` no trae finalizados.
+- **Rutina**:
+  - `resolve_task` acepta nombres sin acentos o una parte del nombre, si una sola tarea coincide; si no, lista las tareas.
+  - `set_routine_completions` acepta `routine` en lugar de `task` para marcar todas las tareas activas de esa rutina ese día.
+  - `get_routine_dashboard` agrega `order` a rutinas y tareas, y solo trae `deletedTasks` con `includeDeleted` (si no, `deletedTaskCount`).
+- **Finanzas**:
+  - Una confirmación rechazada o vencida responde qué herramienta no se aplicó y por qué (`agent::declined_message`). Antes decía solo «La operación fue rechazada».
+  - El error de un ticket que no cierra sugiere cargar envío, servicio, propina o redondeo como una línea más.
+  - `list_finance_products` y `list_finance_merchants` devuelven `search` y una nota cuando no encuentran nada.
+  - `categoryId` acepta el nombre de la categoría (ya se resolvía así en Rust).
+- **Acciones IA**: `ScheduledActionPrompt::previous_run` («hoy 14:00», `prompts::previous_run`) le dice a cada corrida cuándo terminó la anterior, para que mire lo que cambió desde entonces y no vuelva a evaluar correos de promociones o pendientes que no cambiaron. Se revisó el historial de `ai_action_runs`: no hay corridas duplicadas, una por hora y una por día para el Recordatorio Tarde.
+- **Gimnasio**: `get_gym_summary` agrega `todayStatus` (hecho, toca y no está cargado, no toca). `get_gym_routine` agrega `summary` (series totales, hechas y pendientes de la sesión) y `text`, la rutina en Markdown.
+- **Salud**: `todayFood` agrega `logged`, `mainMealsMissing` y una nota cuando no hay nada cargado, para no leer un día sin registro como un día en cero.
+- **Scripts de la biblioteca** (contenido de la biblioteca, no código de Notia): `netmon_consultar`, `netmon_informe` y `yggdrasil_calendario` quedaron con `readonly: true`. `netmon_consultar` acepta niveles en minúscula o en femenino («alta»). `netmon_accion` nombra el firewall según el sistema.
+
+### Validación y pendientes
+
+- `notia-backend-core`: 830 pasan; falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba. Tests nuevos o ampliados:
+  - frontmatter en bloque;
+  - tablas y secciones;
+  - texto ilegible con la factura real;
+  - snippets;
+  - sintaxis de Windows;
+  - scripts de solo lectura;
+  - vistas de Tareas IA;
+  - ráfagas de webhook;
+  - búsqueda y lectura de tickets;
+  - tablero por defecto;
+  - corrida anterior de una acción;
+  - gimnasio y salud.
+- `notia-app`: 536 pasan, incluidos la guarda de hilos y los tests nuevos de Rutina.
+- Pendiente: probar con un modelo real el webhook con una ráfaga de netmon, la revisión horaria con `previous_run` y una Tarea IA cuyo Review corra `netmon_consultar`.
+
+## Modelos por uso: general, imágenes y routing (2026-11-24)
+
+Configuración → IA elige tres modelos en lugar de uno.
+
+- **Formato persistido.** La sección `ia` de `.notia/notiaConfig.json` agrega `imageModel` y `routingModel`. `library_config::normalize_ai` los recorta y los guarda siempre; vacío significa «usar `selectedModel`». Las bibliotecas existentes quedan con los dos vacíos, así que nada cambia hasta que se elijan.
+- **Núcleo (`ai_settings.rs`).**
+  - `AiSettingsInput` y `AiSettings` agregan `image_model` y `routing_model`.
+  - `completed_from_library` toma los tres modelos de la biblioteca cuando la ventana no mandó el general. Si la ventana eligió uno, se respeta también un modelo de imágenes vacío.
+  - `model_for_call(general, image, has_images)` y `routing_model(general, routing)` deciden el modelo. Tienen tests.
+- **Proveedor (`app/src/backend_ollama.rs`).** `OllamaProviderConfig::with_image_model` guarda el modelo de imágenes. En cada llamada (`chat`, `stream_chat`, `tool_chat` y la ronda con herramientas en stream), `model_for` usa el modelo de imágenes si algún mensaje lleva imágenes. Eso cubre:
+  - una foto adjunta;
+  - las páginas de un PDF;
+  - la imagen que devuelve una herramienta (`append_model_images`).
+
+  Un turno con una foto usa el modelo de imágenes en todas sus rondas, mientras la foto siga en los mensajes. Test: `calls_with_images_go_to_the_image_model`.
+- **Runtime (`backend_runtime.rs`).**
+  - `BackendProviderSettings` agrega `image_model` y `routing_model`; `provider_settings_from_config` y `configure_fallback` los completan.
+  - El proveedor del turno y `quick_provider` (títulos, memorias, el juez de continuación, `complete_with_images`) llevan el modelo de imágenes.
+  - `route_turn_areas` llama con `settings.for_routing()`: el modelo de routing pasa a ser el general de esa llamada. Si el último mensaje trae imágenes, el proveedor las manda al modelo de imágenes.
+  - La clasificación de interrupciones sigue con el modelo general.
+- **Tareas de una sola respuesta (`ai_tasks::complete`).** Con imágenes, como InkMath, usan el modelo de imágenes si hay uno elegido.
+- **Thinking.** El modelo de imágenes recibe el mismo `think` que el general. Si un modelo sin thinking lo rechaza, hay que apagar Thinking o elegir otro modelo.
+- **Interfaz.**
+  - `settings/AiModelPicker.tsx` reemplaza el desplegable propio de `SettingsModal`. Recibe `emptyLabel` («Igual que el general»), muestra las capacidades de cada modelo y se usa tres veces en la tarjeta «Modelos».
+  - `AiPreferences` agrega `imageModel` y `routingModel`, que la sincronización de la configuración ya manda dentro de `ia`.
+  - React no decide qué modelo se usa: solo guarda la elección.
+- **Tablero publicado.** Su chat corre en el mismo runtime con la configuración de la biblioteca, así que usa los mismos tres modelos sin cambios propios.
+- **Android.** Usa el mismo backend y el mismo transporte (`platform_ollama_transport`), sin código específico de plataforma. El selector funciona con toque.
+
+### Validación
+
+- `notia-backend-core`: 831 pasan. Falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba.
+- `notia-app`: 537 pasan.
+- `tsc` sin errores y `eslint` limpio en los archivos tocados.
+- Vitest: pasa `AiModelPicker.test.tsx`, el test nuevo, junto con los de configuración, preferencias y bibliotecas. `useTabManager.test.tsx` y `PublicSpacesSection.test.tsx` fallan al cargar porque `themeStorage` usa `localStorage` sin entorno; no tocan este cambio.
+- Pendiente:
+  - probar en la app con modelos reales: una foto por Telegram con un modelo general sin visión, y el routing con un modelo chico;
+  - probar en Windows y Android.
+
+## Confirmaciones elegibles por operación (2026-11-24)
+
+Configuración → IA tiene una tarjeta «Confirmaciones» con todas las operaciones que piden confirmación. Cada una se puede apagar.
+
+- **Formato persistido.** La sección `ia` de `.notia/notiaConfig.json` agrega `skipConfirmation`: la lista de herramientas que **no** piden confirmación.
+  - Se guardan las apagadas, no las encendidas. Así una herramienta nueva del catálogo pide confirmación hasta que alguien la apague.
+  - `library_config::normalize_ai` la normaliza con `tool_confirmations::normalize_skip_confirmation`: solo herramientas con `requires_confirmation` en el catálogo, sin repetidos y ordenadas. Un nombre inventado o de lectura se descarta.
+- **Núcleo (`backend-core/src/tool_confirmations.rs`, módulo nuevo).**
+  - `confirmation_groups()` arma la lista desde `canonical_tool_catalog()` filtrando `requires_confirmation` (hoy unas 150).
+  - Agrupa por `tool_routing::tool_area`; la terminal y las Tareas IA, que no tienen área, van en «Terminal» y «Tareas IA».
+  - Cada operación tiene una etiqueta corta en castellano (`label`).
+  - El test `every_operation_that_asks_has_a_label_and_a_group` falla si una herramienta confirmable no tiene etiqueta o queda en «Otras». Una herramienta nueva obliga a sumarla.
+  - `auto_confirmed_tools(config)` devuelve el conjunto de apagadas.
+- **Agente (`agent.rs`).**
+  - `AgentRuntimeOptions::auto_confirmed_tools` lleva ese conjunto.
+  - Una herramienta con `requires_confirmation` que está en el conjunto no pausa. Corre por el mismo camino que «Confirmar todos»: el preview valida la entrada antes (una entrada inválida vuelve al modelo como error) y `execute_confirmed` aplica el cambio contra ese preview.
+  - `request_user_confirmation`, los planes y las aclaraciones no cambian.
+  - Test: `a_tool_whose_confirmation_the_library_turned_off_runs_without_asking`.
+- **Runtime (`backend_runtime.rs`).** Cada corrida lee la configuración de la biblioteca y llena `options.auto_confirmed_tools`. Si no la puede leer, queda vacío y todo pide confirmación. Vale para todos los canales y actores de la biblioteca, porque es una decisión del Owner. Eso incluye el chat, Telegram, Tareas y Acciones IA, el webhook y el tablero publicado.
+- **Comando.** `ai_confirmation_operations` (`registry.rs`) devuelve los grupos `[{ id, label, tools: [{ name, label }] }]`. No recibe argumentos.
+- **Interfaz.**
+  - `settings/ConfirmationsSection.tsx` muestra un `<details>` por grupo, con la cuenta «N de M piden confirmación», un interruptor «Todas» y uno por operación. Es táctil y no depende de hover.
+  - Manda la lista de apagadas en `AiPreferences.skipConfirmation`, que la sincronización de la configuración guarda dentro de `ia`.
+  - React no decide qué se confirma: solo muestra la lista de Rust y guarda la elección. Estilos en `settings.css` con los tokens de configuración.
+- **Pendiente conocido.** Las descripciones de algunas herramientas en `tool_schemas.json` dicen «Requiere confirmación visible». Con la confirmación apagada, el modelo puede seguir mencionándola aunque el cambio se haga sin preguntar.
+
+### Validación
+
+- `notia-backend-core`: 834 pasan. Falla solo `image_generation::only_sexual_content_with_minors_is_refused`, que ya fallaba.
+- `notia-app`: 537 pasan.
+- `tsc` sin errores, `eslint` limpio en los archivos tocados y `ConfirmationsSection.test.tsx` pasa.
+- Pendiente:
+  - probar en la app con un modelo real que una operación apagada (por ejemplo «Registrar el agua») se haga sin preguntar, en el chat y por Telegram;
+  - probar el tablero publicado, Windows y Android.
+
+## «Editar» en las imágenes del chat (2026-11-24)
+
+Debajo de cada imagen de un mensaje del chat de IA de la app hay un botón «Editar». Vale para las fotos de la persona y para las imágenes que generó el asistente. Abre un modal para escribir el prompt y manda la edición como si fuera el comando `/image`.
+
+- **Contrato.** No hay comando nuevo. El modal arma el mensaje `/image <prompt>` y lo envía con la imagen como único adjunto, por el mismo `startChatTurn` del composer.
+  - En Rust, `ai_chat::send_with` lo reconoce con `parse_image_command` (solo en `TurnMode::Chat`).
+  - `image_command_reply` edita la primera imagen adjunta con el modelo de imágenes, sin el agente del chat.
+  - La proporción opcional (`16:9 …`) y la cancelación funcionan igual que al escribir el comando.
+  - La validación de adjuntos (`chat_attachments::validate_attachments`) es la misma.
+- **Envío.** `useChatSubmitMessage.submitMessage` acepta un cuarto argumento, `attachments`: los archivos del mensaje en lugar de los del composer. Con él, el composer conserva su texto y sus adjuntos, tanto al enviar como al fallar.
+- **Interfaz.**
+  - `ChatThread` recibe `onEditImage`. Sin esa prop no muestra el botón: Meeting, «Preguntale a la reunión» y el tablero publicado no la pasan, porque ahí `/image` no corre.
+  - `ChatWorkspaceView` guarda la imagen elegida y muestra `ChatImageEditModal`.
+  - El modal muestra la imagen y un textarea. Enter hace un salto de línea; Ctrl/⌘+Enter o el botón «Editar» envían, y el botón queda deshabilitado con el prompt vacío.
+  - El botón «Editar» de la imagen está siempre visible, mide 36 px de alto y se deshabilita mientras corre un turno. Funciona con toque, sin hover. Estilos en `styles/notia.css` con los tokens de la app.
+
+### Validación
+
+- `tsc` sin errores y `eslint` limpio en `views/chat`.
+- `ChatImageEditModal.test.tsx` pasa y el resto de `views/chat` también. `ChatWorkspaceView.phone.test.tsx` falla al cargar porque `themeStorage` usa `localStorage` sin entorno, el mismo problema previo.
+- Pendiente: probar en la app, con los modelos de imágenes descargados, editar una imagen generada y una foto adjunta, y probarlo en Android (que no genera imágenes: la respuesta explica por qué).
+
+
+## Tareas IA: ancho completo y scroll estable mientras la tarea trabaja (2026-11-26)
+
+- **Pedido.** La pantalla de Tareas IA debe ocupar todo el ancho, y mientras la IA procesa a veces no se podía desplazar el detalle ni abrir una tarea para leerla.
+- **Ancho.** `.ait-detail` ya no tiene `max-width: 980px`: el detalle ocupa toda la columna a la derecha de la lista.
+- **Thinking sin secuestrar el scroll.** `AiTaskThinkingBlock` forzaba `scrollTop` al final con cada fragmento y su caja tenía `overscroll-behavior: contain`. Con el puntero o el dedo sobre la caja (hasta 320 px, arriba del detalle), la rueda hacia abajo no pasaba al panel y hacia arriba volvía al final con el siguiente fragmento. Ahora sigue el final solo si la persona está a 24 px o menos de él (vuelve a seguirlo con cada corrida nueva) y, sin `contain`, al llegar al borde el gesto desplaza el panel. Se quitó `aria-live` de la caja: anunciaba cada fragmento.
+- **Fragmentos aislados.** El estado del thinking vive en `AiTaskLiveThinking` (mismo archivo), que `AiTasksView` pasa como `thinking: ReactNode` a `AiTaskDetailPanel`. Cada fragmento redibuja solo ese bloque, no la lista, el detalle ni el diagrama.
+- **Recargas que no se pisan.** `useAiTasks` descartaba toda respuesta que no fuera la del último pedido; con una tarea ocupada (cada `save` emite `notia://ai-task-changed`), los pedidos se sucedían y la tarea elegida podía quedar en «Cargando la tarea…». Ahora corre una carga por vez: los avisos que llegan mientras tanto encolan una pasada más, y solo se descarta lo pedido antes de cambiar de biblioteca o de tarea elegida.
+- **Plataformas.** Es la misma vista en Windows, Linux y Android; el cambio de scroll aplica igual a rueda y a toque. Sin cambios de contrato con Rust.
+- **Validaciones.** Vitest de `src/modules/ai-tasks` (6 pruebas, nueva: `opens the chosen task while change events keep arriving`), `tsc --noEmit -p tsconfig.app.json` y `eslint src/modules/ai-tasks` sin errores.
+- **Pendiente.** Probarlo en la app con una tarea larga en curso: scroll con rueda y con dedo sobre el thinking, y elegir otra tarea mientras trabaja.
+
+## Tareas IA: pausar, pausar antes de un paso y chat lateral efímero de la tarea (2026-11-26)
+
+- **Pedido.** Pausar o detener una Tarea IA en un paso y reanudarla. Desde Tareas IA, el chat de la derecha tiene que ser efímero, saber qué parte del flujo se tocó y poder cambiar el pedido del paso, la tarea entera o darle feedback al agente que trabaja.
+- **Estado `paused` (core, `ai_tasks/mod.rs`).** «Pausada»: ningún runner la trabaja (`is_active` = false), se reanuda (`is_resumable`) y se cancela (`check_cancellable`). `is_pausable` vale para Planificando, Ejecutando, En revisión y Esperando aprobación. Una tarea en `waiting` no se pausa: ya no trabaja, y tiene «Seguir sin esperar» y «Cancelar».
+  - `AiTask::pause()` vuelve a `pending` el paso en curso y le suma `PAUSED_STEP_NOTE`, una sola vez. La nota está en `notes`, que el pedido del Ejecutor incluye bajo «Lo que ya pasó en este paso». Además descarta la aprobación pendiente.
+  - `AiTaskStep.pause_before` marca un paso; `take_pause_before` la saca cuando la tarea se pausa ahí, así que al reanudar sigue. Un paso hecho no se marca.
+  - `edit_step` cambia `title`/`detail`. Un paso hecho vuelve a `pending` y conserva el informe. El pedido del Ejecutor ahora muestra el informe previo de cualquier paso no hecho («ya se intentó o se hizo antes de que la persona lo cambiara»).
+  - `add_guidance` guarda indicaciones de la persona, en `AiTask.guidance` (toda la tarea) o en `AiTaskStep.guidance`. Cada una tiene hasta `MAX_GUIDANCE_CHARS` = 2.000 caracteres, y se guardan hasta `MAX_GUIDANCE` = 20 (salen las más viejas). `prompts.rs` las agrega al pedido del Planificador, del Ejecutor (las de la tarea y las del paso) y del Review.
+  - Los campos nuevos son `serde(default)` y se omiten vacíos, así que las tareas guardadas antes se leen igual.
+- **Feedback en vivo (core, `control.rs` y `agent.rs`).** `RequestControl` tiene una bandeja `guidance` compartida entre clones (`with_timeout` incluido). Admite hasta `MAX_PENDING_GUIDANCE` = 8 indicaciones sin leer. `RequestControlRegistry::steer(context, text)` la llena para la corrida con esa clave (biblioteca, usuario, pedido). `run_agent` vacía la bandeja al empezar cada ronda, después de `control.check()`, y suma cada indicación como mensaje `User` («Indicación nueva de la persona mientras trabajabas…»). Así el agente la sigue sin empezar de nuevo. En la app, `BackendRuntimeState::steer` expone el registro.
+- **Runner (`ai_task_runner.rs`).**
+  - `Runner.pause` se pone con `pause_now`, que además cancela la corrida actual (`cancel_run`, la misma cancelación del runtime que usa `stop`). Después espera hasta `STOP_WAIT` a que el runner suelte la tarea (`runner_let_go`). `run_phase` y `approve` devuelven `PhaseStop::Paused`, y `work` hace `task.pause()` y termina.
+  - Al empezar cada vuelta, `work` también pausa si la tarea guardada ya está `paused` (una pausa sincronizada desde otro dispositivo) o si el paso que sigue tiene `pause_before`. `adopt_arrived` pone la bandera de pausa a una tarea que tiene en curso y llegó pausada. Una tarea sin runner en este proceso se pausa directo en la base.
+  - `edit_step`: si el paso editado es el que corre aquí, pausa, edita y reanuda (el paso empieza de nuevo con el pedido nuevo). Una tarea terminada que se edita queda `paused` en ese paso para reanudarla. `guide` guarda la indicación y, si la corrida actual es de ese paso (o la indicación es de toda la tarea), la entrega con `steer`. Devuelve si llegó en vivo.
+  - `resume` de una tarea `paused` espera a que el runner que la pausó la suelte.
+  - Comandos nuevos del panel (registrados a mano en `registry.rs`): `ai_task_pause { context, taskId }` y `ai_task_step_pause { context, taskId, stepId, pause }`.
+- **Herramientas del asistente (escritura, con confirmación, grupo «Tareas IA»).** `pause_ai_task { task, step?, clear? }`, `edit_ai_task_step { task, step, title?, detail? }` y `guide_ai_task { task, text, step? }`. `step` es el número visible del paso. Los esquemas están en `defaults/tool_schemas.json`, las etiquetas en `tool_confirmations.rs`, `telegram_bot.rs` y `agentToolLabels.ts`, y `supported_tool_names` las incluye. `phase_tools` las saca de las fases, como a toda escritura de tareas. `get_ai_task` muestra `guidance` y `pauseBefore`. `prompt_guidance` explica cuándo usar `guide_ai_task`.
+- **Cambio de contrato: política de las herramientas de tareas.** Antes exigían Owner y política con memoria (`allows_memory`). Ahora exigen Owner y una política distinta de `PublishedNoMemory`, en `catalog.rs` y en `execute_tool`. Así las usa el chat efímero, que corre con `EphemeralNoMemory`; también las ven los chats del Owner creados sin memoria y Meeting. Las fases siguen con la memoria del Owner (`phase_context`).
+- **Chat lateral de Tareas IA.**
+  - **Rust.** `TurnMode::AiTask` (`mode: "ai-task"`) corre en canal App, scope Library y `EphemeralNoMemory`, con chat `transient`: no se guarda y no lee ni escribe memoria. El workspace es fijo, `ai-tasks`, y no hay agentes de sala ni `/image`. `ChatSendPayload.ai_task = { taskId, node }` es obligatorio en ese modo. `ai_task_runner::chat_context` carga la tarea y `ai_tasks::chat::focus_node` valida el nodo: `start`, `plan`, `sN` de la tarea, `rN` hasta la ronda actual o `fin`; cualquier otro se rechaza. `chat::chat_context` arma el texto: la tarea, la fase que corre ahora, el plan con marcas de pausa, las indicaciones, el detalle del nodo tocado (pedido, informe y avance recortados) y las herramientas para cambiarla. `turn_prompt` lo antepone al mensaje.
+  - **Detalle.** `AiTaskDetail` suma `nodes` (id y etiqueta, de `chat::focus_label`), `guidance` y `canPause`. `AiTaskStepView` suma `guidance`, `pauseBefore` y `canPauseBefore`.
+  - **React (solo presentación).** `aiTaskChatFocus.ts` es un store mínimo (`useSyncExternalStore`) con la tarea abierta y el nodo tocado. `AiTasksView` lo publica y lo limpia al salir. El nodo se elige tocando un paso, tocando un nodo del diagrama (`AiTaskWorkflowGraph` lee `data-id` o el id `flowchart-<id>-<n>` de Mermaid y marca el elegido con `is-focused`), o con el selector «El chat lateral habla de» (teclado y lectores de pantalla). Solo se aceptan ids de `nodes`. `NotiaRightPanel` recibe `isAiTasksContext` y muestra `AiTaskEphemeralChat`, con clave por tarea: cambiar de tarea empieza de nuevo y cerrar el panel corta el turno. `runAiTaskChatReply` manda solo `{ taskId, node }`, el mensaje y el hilo transitorio. «Hablar con el asistente» abre el panel (`setRightChatPanelOpen(true)`).
+  - **Controles.** «Pausar» en la cabecera, «Pausar antes de este paso» / «Quitar la pausa» en cada paso que falta (con la insignia «Pausa acá») y las indicaciones en el paso y en el objetivo.
+  - **Estilos.** Tokens de la paleta: pausa en oro (`--ait-gold`, borde punteado en el diagrama) y foco en teal. Todos los controles miden al menos 44 px.
+- **Plataformas.** Es la misma vista y el mismo chat en Windows, Linux y Android: toque en pasos y nodos, y el selector como alternativa. El runner y el feedback en vivo corren solo en la computadora de los servicios. Desde Android u otro cliente, pausar o editar se guarda y llega con la sincronización: el runner del host respeta la pausa al empezar su próxima vuelta o con `adopt_arrived`. Las indicaciones se leen en la próxima corrida, no en vivo.
+- **Límites.**
+  - Una indicación enviada mientras la tarea espera una aprobación queda guardada, pero la corrida que se reanuda tras responder no la recibe en vivo. La lee la siguiente corrida de ese paso; para que la tome ya, se responde la aprobación con «Proponer otra cosa».
+  - Pausar corta la llamada al modelo en curso. Lo que el paso ya cambió queda hecho, y el paso, al empezar de nuevo, lo verifica por la nota.
+  - Una aprobación de la revisión que termina mientras llega una pausa remota completa la tarea igual.
+- **Validaciones.**
+  - Core: 9 pruebas nuevas, todas pasan. De los 844 tests del core pasan 843; el único que falla es `image_generation::tests::only_sexual_content_with_minors_is_refused`, que falla por cambios sin commitear previos en `image_generation.rs`, ajenos a este trabajo.
+    - `ai_tasks/tests.rs`: `a_paused_task_goes_on_from_the_same_step_and_its_next_run_checks_what_was_done`, `a_step_marked_to_pause_stops_the_task_once`, `editing_a_step_changes_its_request_and_a_step_done_is_worked_again`, `the_person_guidance_reaches_every_run_that_needs_it`, `the_side_chat_reads_the_tapped_part_and_refuses_another_task_node`, `the_pause_and_guidance_tools_read_their_step_by_number` y `the_detail_names_every_node_the_side_chat_can_talk_about`.
+    - `control.rs`: `guidance_reaches_only_the_scoped_run_and_is_read_once`.
+    - `agent.rs`: `guidance_of_the_person_reaches_the_next_round_once`.
+    - `tool_confirmations` agrupa las tres herramientas en «Tareas IA».
+  - App: `cargo check -p notia-app` sin errores, y los 537 tests de la librería pasan. `cargo clippy` no marca nada nuevo en los archivos tocados.
+  - Vitest de `src/modules/ai-tasks`: 9 pruebas. Las nuevas son `pauses the task now or before a step, through Rust`, `tells the side chat which part of the workflow the person tapped` y `AiTaskEphemeralChat › sends only the task and the tapped node, keeps nothing and starts over with another task`. `tsc --noEmit -p tsconfig.app.json` y `eslint` de los archivos tocados pasan limpios.
+  - Otras suites de `src/components/notia` fallan al cargar por `localStorage` sin entorno (`getItem`/`clear` de undefined). Ninguna importa lo tocado.
+- **Pendiente.** Probarlo en la app con un modelo real:
+  - pausar a mitad de un paso y reanudar;
+  - marcar una pausa antes de un paso;
+  - desde el chat lateral, dar una indicación mientras corre el paso y confirmar que la sigue en la ronda siguiente;
+  - editar el paso en curso;
+  - cambiar el objetivo;
+  - tocar nodos del diagrama con mouse y con dedo en Android.
+
+## Editor: un guardado lento ya no se combina consigo mismo (2026-11-28)
+
+- **Problema.** En la tablet Android, escribiendo en un `.md` de la copia con una conexión lenta (NordVPN sobre datos móviles), aparecía «Cambios combinados» y la línea que se escribía quedaba repetida con versiones anteriores, aunque nadie más tocaba el archivo. La sincronización de la copia no lo escribía: el editor tomaba su propio guardado anterior por un cambio externo.
+- **Causa** (`useTabManager.persistTextDocumentSource`).
+  - Si la persona seguía escribiendo mientras un guardado esperaba respuesta, el resultado se descartaba sin registrar el texto ni la revisión escritos. El guardado siguiente mandaba la base y la revisión viejas, el backend encontraba el archivo con el guardado anterior y combinaba `merge_texts(base vieja, texto nuevo, guardado anterior)`. Los dos cambiaban la línea que se escribía, así que quedaban las dos versiones y se contaba como conflicto.
+  - Dos guardados de la misma nota podían correr a la vez con la misma base y la misma revisión, con el mismo resultado.
+  - Pasa cuando el guardado tarda más que la pausa del autoguardado (1,2 s en Markdown). En la copia Android, la sincronización lista la carpeta SAF entera en una sola llamada del plugin, con su candado tomado. Cada guardado espera esa lista, y cada guardado hace que la próxima sincronización vuelva a listar.
+- **Cambio.**
+  - Interfaz: los guardados de una nota van de a uno; el primero empieza en el acto y los siguientes esperan al anterior.
+  - Interfaz: si se siguió escribiendo y el guardado escribió lo enviado, se registran ese texto y su revisión como lo guardado. Si el backend combinó, se registra el texto enviado con `sentRevision`, una revisión que el archivo no tiene: el guardado siguiente combina solo lo que el archivo recibió y no el guardado propio.
+  - Interfaz: `updateTabSavedSource` deja la pestaña en `saving` cuando su texto ya no es el guardado, en vez de `idle`.
+  - Rust (`library_session::library_save_document`): con combinación, `LibrarySaveDto` responde además `sentRevision` (`content_revision` del texto enviado). Es un campo opcional nuevo; los demás llamadores no cambian.
+- **Pruebas.** Vitest, `useTabManager.test.tsx`: un guardado lento con la persona escribiendo (los guardados van de a uno y el segundo parte del primero, sin combinar ni avisar) y una combinación mientras se escribía (registra el texto enviado con `sentRevision` y no reemplaza lo escrito). La suite resetea el mock entre pruebas.
+- **Validaciones.**
+  - `tsc -p tsconfig.app.json` y ESLint sin errores en los archivos tocados.
+  - Vitest `src/components/notia` y `src/features`: 72 archivos y 365 pruebas pasan con `NODE_OPTIONS=--no-experimental-webstorage`. Sin esa opción, Node 26 define un `localStorage` vacío que tapa el de happy-dom y esas suites no cargan; eso no viene de este cambio.
+  - `cargo check -p notia-app` sin errores nuevos.
+- **Pendiente.**
+  - Probar en la tablet con NordVPN y datos móviles: escribir seguido en una nota mientras sincroniza.
+  - Aparte de esta causa: la copia escribe un archivo bajado o combinado sin comprobar que la copia local sigue como estaba al listarla. Si el host cambió la nota de verdad y la persona guarda justo en ese momento, ese guardado puede quedar pisado.
+  - La lista SAF de la sincronización bloquea los guardados mientras dura.
+
+## Android release: el chat de IA no arrancaba por R8 (2026-11-28)
+
+- **Problema.** En la tablet, con el APK release, el chat de IA respondía «El proveedor de IA o búsqueda no está disponible (Ollama no pudo completar la solicitud: El canal de streaming no es valido.)». La llamada nunca llegaba a Ollama.
+- **Causa.**
+  - `AiBridgePlugin.rawChatStreaming` lee el canal `onEvent` con `invoke.parseArgs(StreamChannelArgs::class.java)`, que usa Jackson.
+  - La clase era `private` y no tenía `@InvokeArg`. Las reglas de R8 de Tauri solo conservan las clases públicas con `@InvokeArg`.
+  - Como el código nunca escribe `onEvent` y Jackson lo escribe por reflexión, R8 quitó el campo y su setter. El mapa de R8 (`mapping.txt`) solo conservaba `getOnEvent`, así que `parseArgs` fallaba.
+  - Con `SystemEventsArgs` de `ContinuityPlugin.watchSystem` pasaba lo mismo: los eventos del sistema tampoco se escuchaban en release.
+  - El build debug no minifica, por eso ahí funcionaba.
+- **Cambio.** `StreamChannelArgs` y `SystemEventsArgs` pasan a ser públicas con `@InvokeArg`, en `resources/ai/android/AiBridgePlugin.kt` y `resources/continuity/android/ContinuityPlugin.kt`. `build.rs` las copia a `gen/android` al compilar.
+- **Regla.** Toda clase que lea `parseArgs` tiene que ser pública y llevar `@InvokeArg`. Si no, hay que leer los argumentos a mano, como hacen `BiometricPlugin` y `LibraryDatabasePlugin`.
+- **Validaciones.** APK release compilado e instalado en la tablet. Falta probar en la tablet que el chat de IA responda.
+
+
+## Workflows (2026-11-28)
+
+Un workflow encadena scripts de `.agent/scripts` como nodos: la salida de un nodo alimenta la entrada del siguiente. Hay además dos nodos de Notia, **IA** (un turno del motor con su propio prompt) e **Imagen** (el motor de `generate_image`). Toda la lógica está en Rust; React dibuja el lienzo y manda intenciones. El plan completo y sus decisiones están en `tasks.md`.
+
+### Piezas
+
+- **Núcleo** (`backend-core/src/workflows/`):
+  - `mod.rs`: modelo, parseo, normalización, límites, `check_nesting` y `WorkflowNodeTurn`.
+  - `validate.rs`: puertos de cada nodo, compatibilidad de tipos y todos los errores juntos (con nodo y puerto), avisos, `readOnly` y orden.
+  - `plan.rs`: orden topológico (a igual nivel, el nodo más a la izquierda y después el de más arriba) y fuente de cada entrada.
+  - `run.rs`: máquina de estados pura de la corrida (`RunMachine`) y `RunView` recortado.
+  - `ai_node.rs`: pedido del nodo IA, lectura de la respuesta JSON y pedido de corrección.
+  - `image_node.rs`: argumentos de `generate_job` / `edit_job` y valor `image`.
+  - `templates.rs`: marcadores `{{nombre}}`.
+  - `edit.rs`: operaciones del editor y conversión de lo que se escribe en un formulario al tipo de cada entrada.
+  - `tools.rs`: herramientas de la IA, cambios y diagrama Mermaid de la confirmación.
+  - `views.rs`: lista, paleta y contexto del chat del editor.
+- **Adaptador** (`app/src/workflows.rs`):
+  - lee y escribe los archivos por ruta lógica (`library_documents`, también SAF en Android);
+  - corre cada nodo, guarda las corridas y conecta las aprobaciones;
+  - expone los comandos del panel.
+- **Interfaz** (`src/modules/workflows/`): lista, editor con `@xyflow/react` 12.12.1 (MIT, versión fija), paleta, detalle del nodo, corridas, aviso de confirmaciones y chat lateral «Pedirle a la IA».
+
+### Archivo y formato
+
+- Va en `.agent/workflows/<nombre>.json`. El nombre sigue la regla de los scripts: `[a-z][a-z0-9_]*`, hasta 64 caracteres.
+- `.agent/workflows` está en `AGENT_FOLDERS`. Su `README.md` es `#System` (`SYSTEM_FILES`) y se recrea con `ensure_agent_list_files`.
+- Formato `version: 1`, con `name`, `description`, `inputs`, `outputs`, `nodes`, `edges`, `inputPosition` y `outputPosition`.
+- Nodos:
+  - `kind: script | ai | image`, `script`, `position`, `timeoutSeconds` y `values` (valores fijos).
+  - `ai`: `prompt`, `agent`, `tools: none | read | write`, `inputs`, `outputs` y `branches`.
+  - `image`: `prompt`, `aspect` o `width`/`height`, `saveTo` e `inputs` propias para los marcadores.
+- Cables `{from: {node, port}, to: {node, port}}`:
+  - `$input` y `$output` son los nodos fijos.
+  - `$run` es el puerto de control de entrada de todo nodo.
+  - `$branch:<rama>` es la salida de cada rama de un nodo IA.
+  - `result` es la salida con el resultado entero de los nodos script e IA.
+- Normalización: recorta textos, quita cables repetidos y, si una entrada tiene cable y valor fijo, gana el cable.
+- Límites:
+  - 50 nodos, 200 cables y 512 KB por archivo;
+  - 1 MiB por valor que pasa por un cable;
+  - 30 min por corrida, 60 si hay un nodo Imagen;
+  - el nodo IA: 10 min por defecto (hasta 30) y 50 rondas de herramientas.
+
+### Salidas de los scripts
+
+- El encabezado del script admite `outputs:`, con la misma forma que `parameters:`.
+- Tipo nuevo `image`: un script lo recibe como `{"path": "<PNG de la corrida>", ...}` y devuelve uno escribiéndolo en `NOTIA_WORKFLOW_RUN` e imprimiendo `{"path": ...}`. Rust exige que esa ruta esté dentro de la carpeta de la corrida (con `canonicalize`) y la guarda como PNG.
+- Una corrida que termina bien pero no imprime una salida declarada, o la imprime con otro tipo, falla. Pasa en el nodo y también en `run_agent_script`.
+- `save_agent_script` acepta `outputs` y los escribe en el encabezado.
+- `agent_scripts::run_script` es el ejecutor común de `run_agent_script` y de los nodos script.
+
+### Validación
+
+- Tipos compatibles:
+  - igual con igual;
+  - `integer` entra en `number`;
+  - cualquier tipo salvo `image` entra en `string` (como JSON);
+  - `result` (tipo `any`) entra en todos y se comprueba al correr;
+  - una rama solo entra en `$run`.
+- La tabla de compatibilidad viaja en la validación y el editor la usa para apagar las entradas que no aceptan la salida marcada.
+- Se revisa además:
+  - scripts y agentes que existen;
+  - un solo cable por entrada (salvo `$run`, que une ramas);
+  - entradas requeridas con cable o valor;
+  - salidas del workflow con cable;
+  - valores fijos del tipo de su entrada;
+  - ciclos;
+  - del nodo IA: prompt de 1 a 8000 caracteres, marcadores que existen y al menos dos ramas si tiene;
+  - del nodo Imagen: prompt o cable a `prompt`, proporción o tamaño válidos y `saveTo` relativo y sin `..`.
+- La disponibilidad del motor de imágenes es un aviso, no un error.
+- `readOnly` es verdadero si todos los scripts son `readonly: true`, ningún nodo IA está en modo `write` y no hay nodo Imagen.
+
+### Corrida
+
+- `workflows::run` funciona así:
+  - comprueba que esta computadora corre workflows (nunca Android), el anidamiento, la validez y el modo de solo lectura;
+  - si hay un nodo Imagen, comprueba la disponibilidad del motor **antes** del primer nodo;
+  - crea la carpeta `app_data/workflow-runs/<run>/` y avanza nodo por nodo.
+- Un nodo con `$run` corre si le llega al menos una rama elegida.
+- Un nodo queda omitido si su rama no fue elegida o si una entrada requerida viene de un nodo omitido. Una salida del workflow que viene de un nodo omitido devuelve `null` y queda en `skippedOutputs`.
+- Un nodo que falla corta la corrida. `$stop` termina como `stopped`, no como fallida, con el motivo.
+- Cancelación y tiempo: un vigía (`image_generation::cancel_when`) cancela el `RequestControl` de la corrida cuando vence el tiempo o cuando se cancela quien la pidió. El tiempo que se espera una confirmación no cuenta.
+- **Nodo script**: `run_script`, con las imágenes de entrada pasadas como ruta del PNG.
+- **Nodo IA**: un `execute_backend_request` del Owner con `workflow_node: Some(WorkflowNodeTurn)`.
+  - Sin ruteo y sin reflexión posterior, con `max_rounds = 50`.
+  - Herramientas según el modo: `none` no tiene ninguna; `read` usa `ai_tasks::tools::read_only_tools` (solo scripts y workflows de lectura); `write` usa las del Owner.
+  - Nunca tiene `request_user_clarification`, herramientas de plan ni las de crear o cambiar Tareas IA.
+  - El agente del nodo va como `prompt_name` fijo. Las entradas `image` van como imágenes del mensaje.
+  - Si la respuesta no se puede leer, se reenvía una vez la conversación con el error; si vuelve a fallar, el nodo falla.
+  - Un vigía asíncrono (tokio, sin dormir hilos) manda el `Cancel` del turno al vencer el tiempo del nodo o al cancelarse la corrida.
+- **Nodo Imagen**: libera la GPU de un Ollama local y llama a `image_generation::draw`, la parte de `generate` que dibuja, extraída para reusarla. Guarda el PNG en la carpeta de la corrida y, con `saveTo`, una copia en la biblioteca con `write_binary_locator`.
+- **Anidamiento**: `WorkflowNodeTurn.chain` lleva los workflows que corren más arriba. `check_nesting` rechaza correr uno de ellos otra vez y más de 4 niveles.
+- **Corridas en SQLite**: migración 38, tabla `workflow_runs (id, workflow, status, trigger, started_at, finished_at, run_json)`.
+  - `run_json` es el `RunView` con cada valor recortado a 2000 caracteres.
+  - Se borran a la semana, con su carpeta, al listar y cada hora. Una corrida en curso no se borra.
+- **Evento** `notia://workflow-run-progress`: `{libraryId, run, approval?}` en cada cambio de nodo.
+- **Logs**: solo el nombre del workflow, el nodo y el estado; nunca valores.
+
+### Confirmaciones del nodo IA con herramientas que escriben
+
+El turno pausa como cualquier otro. `ask` reenvía la pausa al canal de quien corrió el workflow:
+
+- **Panel**: chat de la app o corrida manual. La aprobación queda en la corrida viva, sale en el evento con `inApp: true` y se responde con `workflow_answer`. `WorkflowApprovalBanner` la muestra en toda la ventana.
+- **Telegram del Owner**: Acciones IA y chats de Telegram. Mensaje con botones con prefijo `wfrun:`; se responde con un botón o con «Responder». `telegram_worker` lo enruta a `workflows::answer_from_telegram` y `answer_reply_from_telegram`. Si el mensaje no se pudo enviar, la aprobación también aparece en la app.
+- **Tarea IA**: `ai_task_runner::approve_inside_step` usa la aprobación de la tarea (panel y Telegram, con «Confirmar todos»).
+
+Las operaciones apagadas en Configuración → IA → Confirmaciones no preguntan. Un workflow corrido desde las herramientas de un nodo IA pregunta en el canal de su corrida (`source_of_run`).
+
+### Herramientas de la IA
+
+- `list_workflows`, `get_workflow`, `run_workflow`, `save_workflow` y `delete_workflow`.
+- Usan la política Scripts: solo el Owner, en App o Telegram; nunca publicado ni Meeting.
+- `save_workflow` y `delete_workflow` piden confirmación con los cambios y el diagrama Mermaid. Están en el grupo «Scripts y workflows» de Confirmaciones.
+- Un `save_workflow` inválido no se guarda: devuelve todos los errores.
+- `run_workflow` lista los workflows con su firma en su descripción y solo se ofrece donde corren. Las imágenes de la salida se adjuntan a la respuesta (`keep_for_reply`).
+- En la app, `save_workflow` y `run_workflow` devuelven `openLink` (`[Abrir workflow](notia-workflow:<nombre>)`). `ChatMarkdownMessage` lo dibuja como un botón que abre el editor (`workflowNavigation`).
+- La guía del prompt está en `prompt_guidance.rs`. El área de ruteo `scripts` también describe los workflows y reconoce «workflow».
+
+### Acciones IA
+
+- `AiAction.workflow: Option<AiActionWorkflow {name, inputs}>`, en la columna `ai_actions.workflow_json` (migración 38).
+- Las pruebas que esperan en otra computadora llevan `ai_action_test_requests.workflow_json`.
+- Validación:
+  - el prompt es opcional con workflow;
+  - un recordatorio no corre workflows;
+  - `check_workflow` comprueba que el workflow exista y sea válido, y que las entradas requeridas estén completas y sean de su tipo.
+- Las entradas del formulario llegan como texto y Rust las convierte (`edit::form_values`).
+- Corrida (`start_workflow_run`, en su hilo):
+  - Rust corre el workflow con aprobaciones por Telegram;
+  - las imágenes de la salida van como fotos;
+  - con prompt, se encola el turno de siempre con `workflow_section`, que lleva el estado y la salida;
+  - sin prompt, un éxito no manda mensaje y una falla manda un mensaje fijo;
+  - el resumen del historial es `Workflow <nombre> · corrida <id corto> · <estado>`.
+- `create_ai_action` y `update_ai_action` aceptan `workflow` y `workflowInputs`. El formulario agrega «Qué hace» (Prompt o Workflow) con los campos de las entradas.
+
+### Tareas IA
+
+- **v1**: `phase_tools` deja `run_workflow` en el Planificador y el Review, que corren solo workflows `readOnly`. El Planificador y el Review reciben la lista de workflows válidos.
+- **v2**: un paso puede terminar con `[workflow: nombre {"entrada": valor}]`.
+  - `resolve_workflows` descarta los que no existen.
+  - `step_workflow_inputs` arma las entradas con lo escrito en el paso y las salidas de los workflows de pasos anteriores con el mismo nombre.
+  - Con todas las requeridas, `run_step_workflow` lo corre sin el modelo, guarda `workflow_output` en el paso y escribe el informe con el id de la corrida.
+  - Si falla o falta una entrada, el paso lo hace el Ejecutor con `run_workflow`; el informe del intento queda como contexto.
+
+### Comandos
+
+- `workflow_list`, `workflow_get`, `workflow_palette`, `validate_workflow`, `workflow_edit`, `workflow_save` (guarda borradores inválidos), `workflow_create` y `workflow_duplicate`.
+- `workflow_delete`, `workflow_run` (devuelve el id y corre en su hilo), `workflow_cancel`, `workflow_runs`, `workflow_run_get`, `workflow_approvals`, `workflow_answer` y `workflow_image`.
+- Contexto `{libraryId, actorLibraryUserId}`, solo el Owner. Carril `workflows`.
+
+### Editor
+
+- Cada gesto (agregar, conectar, quitar, mover al soltar, valores, configuración del nodo IA o Imagen, entradas y salidas) es un `workflow_edit`. Rust lo aplica, decide los ids, convierte el valor escrito al tipo del puerto y quita los cables de los puertos que dejaron de existir.
+- Las operaciones van de a una, sobre el último resultado.
+- **Sin mouse**: «Agregar» en la paleta pone el nodo en el centro visible; se conecta tocando una salida y después una entrada; tocar un cable muestra «Quitar conexión».
+- **Teclado**: Suprimir, Ctrl+S y Escape.
+- **Teléfono**: la paleta va arriba con desplazamiento horizontal y el detalle es una hoja inferior.
+- «Pedirle a la IA» abre el chat lateral en modo `workflow` (`TurnMode::Workflow`, efímero, sin memoria). El contexto lo arma Rust (`views::chat_context`). Si la IA cambió datos, el editor se recarga desde el archivo.
+
+### Rechazo de imágenes sexuales de menores
+
+- La prueba `only_sexual_content_with_minors_is_refused` estaba en el repositorio, pero el chequeo no: `generate_job` y `edit_job` dibujaban cualquier prompt.
+- Como el nodo Imagen manda al motor prompts que puede escribir un nodo IA, se restituyó en `image_generation::sexualizes_minors`. Se llama desde el `prompt` común de las dos funciones, así que cubre `generate_image`, `edit_image`, `/image` y el nodo Imagen.
+- Rechaza con `Forbidden` un prompt con una palabra sexual junto a una palabra que nombra a un menor o a una edad menor de 18. El contenido adulto y los chicos en escenas comunes se siguen dibujando.
+
+### Diferencias por plataforma
+
+- **Android** ve, edita y valida (los scripts se leen por ruta lógica), pero no corre: `workflow_run` y la herramienta `run_workflow` no están, y la interfaz muestra el motivo.
+- El nodo Imagen corre solo donde `image_generation::is_available`.
+- El **tablero publicado** y **Meeting** no tienen workflows, igual que los scripts y la terminal.
+
+### Reparación de las columnas de workflows (2026-11-29)
+
+- **Síntoma**: al abrir la app, el reloj de las Acciones IA fallaba con «no such column: workflow_json».
+- **Causa**: un build de desarrollo intermedio, recompilado por `tauri dev`, registró la versión 38 en `notia_schema_migrations` antes de que la migración agregara `ai_actions.workflow_json` y `ai_action_test_requests.workflow_json`.
+- **Arreglo**: `ensure_workflow_columns` agrega las dos columnas si faltan, sin importar el número de versión. Corre junto con `ensure_finance_service_link_columns`, antes de `sync_outbox::ensure_capture`, que rearma la captura porque la firma de columnas cambió.
+- **Prueba**: `repairs_the_workflow_columns_when_version_38_was_recorded_early`.
+
+### Vite: paquetes Iconify en `optimizeDeps.include` (2026-11-29)
+
+- **Causa**: el escaneo de Vite no ve los imports del módulo virtual `virtual:notia-iconify-packs`. Cuando cambia el lockfile, Vite descarta su caché; al arrancar, descubría los paquetes `@iconify-json/*` con la página ya abierta y reoptimizaba en caliente.
+- **Síntoma**: la ventana pedía las dependencias viejas, recibía `504 Outdated Optimize Dep` y quedaba en blanco.
+- **Arreglo**: `optimizeDeps.include` lista `ICONIFY_PACKS`, así que se preparan al arrancar.
+
+### Validaciones
+
+- **Hechas**:
+  - `cargo test -p notia-backend-core --lib`: 865 pruebas, todas pasan.
+  - `cargo test -p notia-app --lib`: 539 pruebas.
+  - Con `--include-ignored` también pasan las dos pruebas que necesitan Python 3:
+    - dos scripts encadenados;
+    - `an_ai_node_between_scripts_chooses_the_branch_that_runs`, del 2026-11-29: una corrida entera de `run_with` con un proveedor simulado.
+  - Qué cubre esa prueba:
+    - El script `sumar` corre de verdad.
+    - El nodo IA recibe su salida en el prompt.
+    - Su primera respuesta no trae `$branch`, así que se le pide una corrección; la segunda elige `alta`.
+    - Corre la rama elegida y la otra queda omitida.
+    - La salida de la rama omitida vuelve en `null` y queda en `skippedOutputs`.
+    - La corrida queda guardada en SQLite.
+  - El turno del nodo IA es un parámetro de `run_with` (`AiTurn`): `run` le pasa `ai_turn`, el modelo por el backend, y la prueba le pasa el proveedor simulado.
+  - `cargo check -p notia-app --target aarch64-linux-android`, con las variables del NDK 30.0.16248370.
+  - `tsc -p tsconfig.app.json` y ESLint de los archivos tocados.
+  - Vitest: `src`, 164 archivos y 793 pruebas, incluida `WorkflowEditor.test.tsx` (paleta, «Agregar» con toque, conectar con toque, errores marcados y «Correr» deshabilitado en Android).
+- **Pendientes**:
+  - Correr la sonda con modelos reales `the_real_models_describe_and_draw` (`#[ignore]`): el nodo IA escribe qué dibujar, el nodo Imagen lo dibuja en 512 × 512 y la imagen sale por la Salida.
+    - Está escrita, pero todavía no se corrió: en esta PC Ollama no tiene modelos, y el modelo de la biblioteca está en la configuración cifrada.
+    - Se corre con `NOTIA_WORKFLOW_PROBE_DATA` (la carpeta de datos con `image-models/`), `NOTIA_WORKFLOW_PROBE_OLLAMA`, `NOTIA_WORKFLOW_PROBE_MODEL` y, si hace falta, `NOTIA_WORKFLOW_PROBE_KEY`:
+      `cargo test -p notia-app the_real_models_describe_and_draw -- --ignored --nocapture`.
+  - prueba manual con un modelo real: «armá un workflow que…» desde el chat, una acción programada con workflow, una Tarea IA que lo use y la edición desde la tablet.

@@ -361,6 +361,8 @@ pub(crate) fn add_android_library(app: &AppHandle, tree_uri: &str) -> Result<Cat
 /// Selects `library_id` (when it is in the catalog, or none) and returns
 /// the library selected before.
 pub(crate) fn select_library(app: &AppHandle, library_id: Option<&str>) -> Result<Option<String>, BackendError> {
+    // The connections of the library left behind close now.
+    crate::database::release_all_connections();
     let state = app.state::<LibraryCatalogState>();
     let _guard = state.lock.lock().map_err(|_| storage())?;
     let mut catalog = read_catalog(app)?;

@@ -28,7 +28,7 @@ export type ChatTurnTarget =
 
 export interface ChatTurnInput {
   libraryId: string
-  mode: 'chat' | 'meeting' | 'published'
+  mode: 'chat' | 'meeting' | 'published' | 'ai-task' | 'workflow'
   /** Preferences in use; the backend prefers the library's saved AI settings. */
   preferences?: AiPreferences
   scope?: string
@@ -46,6 +46,10 @@ export interface ChatTurnInput {
     keepChatContext: boolean
   }
   libraryUserId?: string
+  /** La tarea y la parte de su flujo de la que habla el chat de Tareas IA (`mode: 'ai-task'`). */
+  aiTask?: { taskId: string; node: string | null }
+  /** El workflow abierto en el editor del que habla «Pedirle a la IA» (`mode: 'workflow'`). */
+  workflow?: string
   chat: ChatTurnTarget
 }
 

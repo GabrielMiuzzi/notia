@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,13 +38,13 @@ const ASSET_SHARING: &str = "Access-Control-Allow-Origin: *";
 
 pub(crate) struct Running {
     port: u16,
-    stop: Arc<AtomicBool>,
+    stop: crate::server::stop::StopSignal,
 }
 
 struct Server {
     app: AppHandle,
     id: String,
-    stop: Arc<AtomicBool>,
+    stop: crate::server::stop::StopSignal,
     connections: AtomicUsize,
     rate: Mutex<RateWindows>,
 }
@@ -63,7 +63,7 @@ pub(super) fn reconfigure(app: &AppHandle) {
     servers.retain(|id, running| {
         let keep = wanted.get(id) == Some(&running.port);
         if !keep {
-            running.stop.store(true, Ordering::SeqCst);
+            running.stop.stop();
         }
         keep
     });
@@ -100,8 +100,8 @@ fn start(app: &AppHandle, id: &str, port: u16) -> Result<Running, String> {
         }
     }
     let listener = bound.ok_or_else(|| format!("El puerto {port} está en uso por otro programa."))?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let server = Arc::new(Server { app: app.clone(), id: id.to_string(), stop: Arc::clone(&stop), connections: AtomicUsize::new(0), rate: Mutex::new(RateWindows::default()) });
+    let stop = crate::server::stop::StopSignal::default();
+    let server = Arc::new(Server { app: app.clone(), id: id.to_string(), stop: stop.clone(), connections: AtomicUsize::new(0), rate: Mutex::new(RateWindows::default()) });
     std::thread::Builder::new()
         .name(format!("notia-public-space-{port}"))
         .spawn(move || run(listener, server))
@@ -110,20 +110,11 @@ fn start(app: &AppHandle, id: &str, port: u16) -> Result<Running, String> {
 }
 
 fn run(listener: TcpListener, server: Arc<Server>) {
-    let _ = listener.set_nonblocking(true);
-    while !server.stop.load(Ordering::SeqCst) {
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_POLL_INTERVAL);
-                continue;
-            }
-            Err(_) => continue,
-        };
-        let _ = stream.set_nonblocking(false);
+    let stop = server.stop.clone();
+    crate::server::stop::accept_until(&listener, &stop, |stream| {
         if server.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             server.connections.fetch_sub(1, Ordering::SeqCst);
-            continue;
+            return;
         }
         let spawned = std::thread::Builder::new().name("notia-public-space-connection".into()).spawn({
             let server = Arc::clone(&server);
@@ -135,7 +126,7 @@ fn run(listener: TcpListener, server: Arc<Server>) {
         if spawned.is_err() {
             server.connections.fetch_sub(1, Ordering::SeqCst);
         }
-    }
+    });
 }
 
 fn serve(mut stream: TcpStream, server: &Server) {

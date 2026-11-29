@@ -298,10 +298,20 @@ pub struct AgentRequest {
     /// of their life or wants to chat. A resumed run keeps it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conversational: bool,
+    /// `prompt_name` is the agent that must answer: the routing call does
+    /// not pick another (each agent's run in a chat with several agents).
+    /// Otherwise the routing call may choose the agent among `.agent/promps`
+    /// and leaves it in `prompt_name` (see `tool_routing::with_agent_choice`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed_prompt: bool,
     /// A phase of an AI task (see `ai_tasks`): the run gets the phase's
     /// prompt section and tools, and never creates other tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_task: Option<crate::ai_tasks::AiTaskTurn>,
+    /// The turn of a workflow's AI node (see `workflows`): the node's own
+    /// request, with the tools of its mode, without routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_node: Option<crate::workflows::WorkflowNodeTurn>,
 }
 
 fn library_search_default() -> bool {
@@ -674,9 +684,10 @@ impl Default for BackendLimits {
         Self {
             max_messages: 128,
             max_message_chars: 100_000,
-            // Finanzas offers 77 tools; 96 keeps room and stays under the 128
-            // tools the strictest model APIs accept.
-            max_tools: 96,
+            // Finanzas offers 77 tools; 100 keeps room for it beside the tools
+            // every turn keeps and the read tools of a multi-area review, and
+            // stays under the 128 tools the strictest model APIs accept.
+            max_tools: 100,
             max_attachments: 16,
             max_images: 8,
             max_documents: 8,
@@ -835,7 +846,9 @@ mod tests {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            fixed_prompt: false,
             ai_task: None,
+            workflow_node: None,
         }
     }
 

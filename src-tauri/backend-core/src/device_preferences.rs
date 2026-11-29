@@ -111,7 +111,26 @@ pub fn normalize_device_preferences(value: &Value) -> Value {
         "audioDevices": crate::audio_devices::normalize_audio_devices(&section("audioDevices")),
         "meetingAiContext": crate::meeting_ai::normalize_context_choices(&section("meetingAiContext")),
         "publicSpaces": crate::public_spaces::normalize_public_spaces(&section("publicSpaces")),
+        "background": normalize_background(&section("background")),
+        "meetingSecondPass": normalize_meeting_second_pass(&section("meetingSecondPass")),
     })
+}
+
+/// «Mejorar las reuniones en la computadora» (Android copies): a meeting's
+/// audio waits in the library for the computer's final pass. On unless the
+/// person turns it off.
+fn normalize_meeting_second_pass(value: &Value) -> Value {
+    json!({ "onComputer": value.get("onComputer").and_then(Value::as_bool).unwrap_or(true) })
+}
+
+/// «Mantener Notia activo en segundo plano» (Android): a foreground service
+/// keeps the process, its open databases and the sync alive while the
+/// window is closed. Off unless the person turns it on.
+/// «Backend en un proceso aparte» (Android, `separateProcess`): the backend
+/// runs in its own process and the window is its client. Off by default.
+fn normalize_background(value: &Value) -> Value {
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+    json!({ "keepRunning": flag("keepRunning"), "separateProcess": flag("separateProcess") })
 }
 
 #[cfg(test)]

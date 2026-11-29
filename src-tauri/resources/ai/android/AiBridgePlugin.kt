@@ -2,6 +2,7 @@ package com.gabriel.notia
 
 import android.app.Activity
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
@@ -139,7 +140,9 @@ class AiBridgePlugin(private val activity: Activity) : Plugin(activity) {
                 "/api/chat",
                 "POST",
                 body,
-                args.number("timeoutSeconds", DEFAULT_TOOL_TIMEOUT_SECONDS)
+                args.number("timeoutSeconds", DEFAULT_TOOL_TIMEOUT_SECONDS),
+                // Rust cancels it with `cancelStreaming` and this id.
+                args.string("callId")
             )
             toJsObject(response)
         }
@@ -379,8 +382,10 @@ class AiBridgePlugin(private val activity: Activity) : Plugin(activity) {
         method: String,
         body: JSONObject?,
         readTimeoutSeconds: Int = DEFAULT_STREAM_TIMEOUT_SECONDS,
+        callId: String = "",
     ): JSONObject {
         val connection = openConnection(baseUrl, apiKey, path, method, body, readTimeoutSeconds)
+        if (callId.isNotBlank()) activeStreams[callId] = connection
         try {
             body?.let { connection.outputStream.use { output -> output.write(it.toString().toByteArray(Charsets.UTF_8)) } }
             val status = connection.responseCode
@@ -389,6 +394,7 @@ class AiBridgePlugin(private val activity: Activity) : Plugin(activity) {
             if (status !in 200..299) error("Ollama respondio con HTTP $status.")
             return JSONObject(text)
         } finally {
+            if (callId.isNotBlank()) activeStreams.remove(callId, connection)
             connection.disconnect()
         }
     }
@@ -408,6 +414,9 @@ class AiBridgePlugin(private val activity: Activity) : Plugin(activity) {
             connectTimeout = 15_000
             readTimeout = readTimeoutSeconds.coerceIn(1, 600) * 1_000
             setRequestProperty("Accept", "application/json")
+            // ollama.com answers 403 to the default `Dalvik/…` agent of
+            // HttpURLConnection, with or without a key.
+            setRequestProperty("User-Agent", USER_AGENT)
             if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
             if (body != null) {
                 doOutput = true
@@ -448,11 +457,16 @@ class AiBridgePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private class StreamChannelArgs {
+    // Public and `@InvokeArg`: Tauri's R8 rules keep it. Private, the release
+    // build dropped `onEvent` and every stream failed to start.
+    @InvokeArg
+    class StreamChannelArgs {
         lateinit var onEvent: Channel
     }
 
     private companion object {
+        /** Our own agent: ollama.com blocks the platform's default one. */
+        const val USER_AGENT = "Notia (Android)"
         /** Default read timeout for tool rounds, matching the Rust 600 s cap. */
         const val DEFAULT_TOOL_TIMEOUT_SECONDS = 600
         /** Default read timeout for full streaming completions. */

@@ -15,7 +15,7 @@ use rand::RngCore;
 use serde::Serialize;
 
 use super::{
-    decrypt_vault, new_id, now_ms, owner_vault_key, persist, random_password, vault_body, vault_format,
+    decrypt_vault, new_id, now_ms, owner_vault_key, persist, random_password, refresh_from_file, vault_body, vault_format, write_sealed,
     vault_locator, with_adapter, ColdPassState, VaultFormat, VaultKey,
 };
 use crate::backend::coldpass::{
@@ -106,7 +106,11 @@ fn with_entries<R>(
 ) -> Result<R, BackendError> {
     let state = app.state::<ColdPassState>();
     let mut vaults = state.vaults.lock().map_err(|_| unavailable())?;
-    let window = vaults.get_mut(library_id).filter(|vault| vault.key.matches(key));
+    let mut window = vaults.get_mut(library_id).filter(|vault| vault.key.matches(key));
+    // A vault another device changed (the sync) is read again first.
+    if let Some(vault) = window.as_deref_mut() {
+        refresh_from_file(app, library_id, vault)?;
+    }
     let stored;
     let entries = match &window {
         Some(vault) => vault.entries.as_slice(),
@@ -117,9 +121,11 @@ fn with_entries<R>(
     };
     let (result, changed) = operation(entries)?;
     if let Some(changed) = changed {
-        persist(app, library_id, key, &changed)?;
-        if let Some(vault) = window {
-            vault.entries = changed;
+        match window {
+            Some(vault) => persist(app, library_id, vault, changed)?,
+            None => {
+                write_sealed(app, library_id, key, &changed)?;
+            }
         }
     }
     Ok(result)
@@ -294,6 +300,40 @@ mod tests {
 
         vaults.close(&token);
         assert!(vaults.credentials(&app, &token, "https://ejemplo.com/").expect("read").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_vault_changed_on_another_device_is_read_again_before_saving() {
+        let (app, library_id, root) = app_with_owner("contraseña-del-owner");
+        let unlock = serde_json::from_value(serde_json::json!({ "libraryId": library_id, "password": "contraseña-del-owner" }))
+            .expect("payload");
+        super::super::unlock_with_password(&app, unlock).expect("window unlock");
+        // Another device saved a credential; the sync wrote its vault here.
+        let other = BrowserVaults::default();
+        let token = other.open(&app, &library_id, "contraseña-del-owner").expect("session");
+        app.state::<ColdPassState>().lock_library(&library_id);
+        other.save(&app, &token, "https://otro.com/", "beto", "secreta-2").expect("save").expect("session");
+        let unlock = serde_json::from_value(serde_json::json!({ "libraryId": library_id, "password": "contraseña-del-owner" }))
+            .expect("payload");
+        super::super::unlock_with_password(&app, unlock).expect("window unlock again");
+        let sealed_before = app.state::<ColdPassState>().vaults.lock().expect("vaults")[&library_id].sealed.clone();
+        // Meanwhile the file changes behind the open window.
+        other.save(&app, &token, "https://tercero.com/", "caro", "secreta-3").expect("save").expect("session");
+        {
+            let state = app.state::<ColdPassState>();
+            let mut vaults = state.vaults.lock().expect("vaults");
+            let vault = vaults.get_mut(&library_id).expect("vault");
+            // The window's copy as it was before the other device's save.
+            vault.sealed = sealed_before;
+            vault.entries.retain(|entry| entry.name != "tercero.com");
+        }
+        let refreshed = crate::host::async_runtime::block_on(super::super::coldpass_refresh(
+            app.clone(),
+            serde_json::from_value(serde_json::json!({ "libraryId": library_id })).expect("payload"),
+        ))
+        .expect("refresh");
+        assert_eq!(refreshed.entries.len(), 2, "the window shows what arrived");
         let _ = std::fs::remove_dir_all(root);
     }
 }

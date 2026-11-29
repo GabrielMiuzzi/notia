@@ -229,6 +229,35 @@
 }
 
 .notia-settings-row[data-emphasis] { padding-top: 16px; padding-bottom: 16px; }
+
+/* Confirmaciones (IA): one collapsible group per area of the agent. */
+.notia-settings-confirmations-group { border-top: 1px solid var(--settings-divider); }
+.notia-settings-confirmations-group > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 48px;
+  padding: 10px 20px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--settings-text);
+}
+.notia-settings-confirmations-group > summary::-webkit-details-marker { display: none; }
+.notia-settings-confirmations-group > summary:focus-visible { outline: 2px solid var(--settings-accent); outline-offset: -2px; }
+.notia-settings-confirmations-chevron { flex: none; color: var(--settings-muted); transition: transform 0.15s ease; }
+.notia-settings-confirmations-group[open] .notia-settings-confirmations-chevron { transform: rotate(90deg); }
+.notia-settings-confirmations-title { font-weight: 600; }
+.notia-settings-confirmations-count { margin-left: auto; color: var(--settings-muted); font-size: 0.85em; }
+.notia-settings-confirmations-group .notia-settings-row { padding-left: 46px; }
+@media (max-width: 600px) {
+  .notia-settings-confirmations-group > summary { padding: 10px 16px; }
+  .notia-settings-confirmations-count { margin-left: 26px; flex-basis: 100%; }
+  .notia-settings-confirmations-group .notia-settings-row { padding-left: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notia-settings-confirmations-chevron { transition: none; }
+}
 .notia-settings-row-text { flex: 1 1 240px; min-width: 0; }
 
 .notia-settings-row-label {

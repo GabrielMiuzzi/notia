@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { getSessionAiApiKey, loadAiPreferences, resolveAiPreferencesForTransport, saveAiPreferences } from './aiSettingsStorage'
+import {
+  getSessionAiApiKey,
+  loadAiPreferences,
+  requestAiApiKeyClear,
+  resolveAiPreferencesForTransport,
+  saveAiPreferences,
+  takeAiApiKeyClear,
+} from './aiSettingsStorage'
 
 const values = new Map<string, string>()
 
@@ -62,5 +69,12 @@ describe('aiSettingsStorage', () => {
 
     expect(loadAiPreferences().apiKey).toBe('')
     expect(values.get('notia:ai-settings:v1')).not.toContain('legacy-credential')
+  })
+
+  it('asks to erase the stored credential only once, when the settings request it', () => {
+    expect(takeAiApiKeyClear()).toBe(false)
+    requestAiApiKeyClear()
+    expect(takeAiApiKeyClear()).toBe(true)
+    expect(takeAiApiKeyClear()).toBe(false)
   })
 })

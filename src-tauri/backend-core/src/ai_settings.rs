@@ -54,6 +54,13 @@ pub struct AiSettingsInput {
     pub api_key: String,
     #[serde(default)]
     pub selected_model: String,
+    /// Model of the calls that carry images; empty uses `selected_model`.
+    #[serde(default)]
+    pub image_model: String,
+    /// Model of the routing call, the first one of each turn; empty uses
+    /// `selected_model`.
+    #[serde(default)]
+    pub routing_model: String,
     #[serde(default = "default_true")]
     pub thinking_enabled: bool,
     #[serde(default, deserialize_with = "lenient_thinking_level")]
@@ -75,6 +82,8 @@ pub struct AiSettings {
     pub ollama_url: String,
     pub api_key: String,
     pub selected_model: String,
+    pub image_model: String,
+    pub routing_model: String,
     pub thinking_enabled: bool,
     pub thinking_level: ThinkingLevel,
 }
@@ -85,9 +94,45 @@ impl AiSettingsInput {
             ollama_url: normalize_ollama_url(&self.ollama_url),
             api_key: self.api_key.trim().to_string(),
             selected_model: self.selected_model.trim().to_string(),
+            image_model: self.image_model.trim().to_string(),
+            routing_model: self.routing_model.trim().to_string(),
             thinking_enabled: self.thinking_enabled,
             thinking_level: self.thinking_level,
         }
+    }
+}
+
+impl AiSettings {
+    /// What the window left empty, taken from the `ia` section of the
+    /// library configuration: the window may not have read it yet (a copy
+    /// that just synced) and Rust owns the configuration. Without a key, the
+    /// library's key comes with its URL, since a credential belongs to its
+    /// server; without a model, the library's models (general, images and
+    /// routing), which the window chose together.
+    pub fn completed_from_library(&self, ia: &Value) -> AiSettings {
+        let text = |key: &str| ia.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+        let mut settings = self.clone();
+        let key = text("apiKey");
+        if settings.api_key.is_empty() && !key.is_empty() {
+            settings.api_key = key;
+            settings.ollama_url = normalize_ollama_url(&text("ollamaUrl"));
+        }
+        if settings.selected_model.is_empty() {
+            settings.selected_model = text("selectedModel");
+            settings.image_model = text("imageModel");
+            settings.routing_model = text("routingModel");
+        }
+        settings
+    }
+
+    /// Model of one call: the image model when the call carries images.
+    pub fn model_for_call(&self, has_images: bool) -> &str {
+        model_for_call(&self.selected_model, &self.image_model, has_images)
+    }
+
+    /// Whether the window sent everything a call needs.
+    pub fn is_complete(&self) -> bool {
+        !self.api_key.is_empty() && !self.selected_model.is_empty()
     }
 }
 
@@ -195,6 +240,29 @@ pub fn think_value(settings: &AiSettings, model: &str) -> Value {
         Value::String(settings.thinking_level.as_str().to_string())
     } else {
         Value::Bool(true)
+    }
+}
+
+/// Model of one call: `image` when the call carries images and one is set,
+/// `general` otherwise. The general model may not read images; the image
+/// model reads them for every call that has them (an attached photo, the
+/// pages of a PDF, the image a tool returned).
+pub fn model_for_call<'a>(general: &'a str, image: &'a str, has_images: bool) -> &'a str {
+    if has_images && !image.trim().is_empty() {
+        image.trim()
+    } else {
+        general
+    }
+}
+
+/// Model of the routing call, the first one of each turn: the routing model
+/// when one is set, the general one otherwise. A routing call with images
+/// goes to the image model instead (see [`model_for_call`]).
+pub fn routing_model<'a>(general: &'a str, routing: &'a str) -> &'a str {
+    if routing.trim().is_empty() {
+        general
+    } else {
+        routing.trim()
     }
 }
 
@@ -321,6 +389,18 @@ mod tests {
     }
 
     #[test]
+    fn calls_with_images_and_the_routing_call_use_their_own_models() {
+        assert_eq!(model_for_call("qwen3", "gemma4", true), "gemma4");
+        assert_eq!(model_for_call("qwen3", "gemma4", false), "qwen3");
+        assert_eq!(model_for_call("qwen3", " ", true), "qwen3");
+        assert_eq!(routing_model("qwen3", "qwen3:4b"), "qwen3:4b");
+        assert_eq!(routing_model("qwen3", ""), "qwen3");
+        let settings = AiSettingsInput { selected_model: "qwen3".into(), image_model: " gemma4 ".into(), ..Default::default() }.normalize();
+        assert_eq!(settings.model_for_call(true), "gemma4");
+        assert_eq!(settings.model_for_call(false), "qwen3");
+    }
+
+    #[test]
     fn a_selected_model_wins_over_the_available_list() {
         let mut settings = AiSettingsInput::default().normalize();
         assert_eq!(resolve_model(&settings, &["b".into(), "a".into()]).unwrap(), "a");
@@ -329,4 +409,41 @@ mod tests {
         settings.selected_model.clear();
         assert!(resolve_model(&settings, &[]).is_err());
     }
+
+    #[test]
+    fn empty_window_settings_are_completed_from_the_library() {
+        let window = AiSettingsInput {
+            ollama_url: "https://ollama.com".into(),
+            api_key: String::new(),
+            selected_model: String::new(),
+            image_model: String::new(),
+            routing_model: String::new(),
+            thinking_enabled: true,
+            thinking_level: ThinkingLevel::Medium,
+        }
+        .normalize();
+        let ia = serde_json::json!({
+            "ollamaUrl": "http://Casa:11434",
+            "apiKey": " clave ",
+            "selectedModel": "qwen3",
+            "imageModel": "gemma4",
+            "routingModel": "qwen3:4b"
+        });
+        let completed = window.completed_from_library(&ia);
+        assert_eq!((completed.api_key.as_str(), completed.ollama_url.as_str(), completed.selected_model.as_str()), ("clave", "http://casa:11434", "qwen3"));
+        assert_eq!((completed.image_model.as_str(), completed.routing_model.as_str()), ("gemma4", "qwen3:4b"));
+        assert!(completed.is_complete());
+
+        let own = AiSettings { api_key: "propia".into(), selected_model: "otro".into(), ..window.clone() };
+        assert_eq!(own.completed_from_library(&ia), own);
+
+        // The window's own choice stays, also an empty image model.
+        let chosen = AiSettings { selected_model: "otro".into(), ..window.clone() };
+        assert_eq!(chosen.completed_from_library(&ia).image_model, "");
+
+        let without = window.completed_from_library(&serde_json::json!({}));
+        assert_eq!(without, window);
+        assert!(!without.is_complete());
+    }
+
 }

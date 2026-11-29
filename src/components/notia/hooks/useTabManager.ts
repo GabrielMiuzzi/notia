@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useRef } from 'react'
 import { useAppDispatch } from '../../../store/hooks'
 import { store } from '../../../store/index'
 import { selectActiveTabPath } from '../../../features/documents/documentsSelectors'
@@ -23,6 +23,7 @@ import {
   ROUTINE_WORKSPACE_TAB_PATH,
   AI_ACTIONS_WORKSPACE_TAB_PATH,
   AI_TASKS_WORKSPACE_TAB_PATH,
+  WORKFLOWS_WORKSPACE_TAB_PATH,
   RECIPES_WORKSPACE_TAB_PATH,
   HEALTH_WORKSPACE_TAB_PATH,
   GYM_WORKSPACE_TAB_PATH,
@@ -59,6 +60,7 @@ interface OpenWorkspaceSpecialTabs {
   routine: boolean
   aiActions: boolean
   aiTasks: boolean
+  workflows: boolean
   recipes: boolean
   health: boolean
   gym: boolean
@@ -120,6 +122,7 @@ export function buildWorkspaceTitleTabs(
   if (specialTabs.routine) { tabs.push({ path: ROUTINE_WORKSPACE_TAB_PATH, title: 'Rutina' }) }
   if (specialTabs.aiActions) { tabs.push({ path: AI_ACTIONS_WORKSPACE_TAB_PATH, title: 'Acciones IA' }) }
   if (specialTabs.aiTasks) { tabs.push({ path: AI_TASKS_WORKSPACE_TAB_PATH, title: 'Tareas IA' }) }
+  if (specialTabs.workflows) { tabs.push({ path: WORKFLOWS_WORKSPACE_TAB_PATH, title: 'Workflows' }) }
   if (specialTabs.recipes) { tabs.push({ path: RECIPES_WORKSPACE_TAB_PATH, title: 'Recetas' }) }
   if (specialTabs.health) { tabs.push({ path: HEALTH_WORKSPACE_TAB_PATH, title: 'Salud' }) }
   if (specialTabs.gym) { tabs.push({ path: GYM_WORKSPACE_TAB_PATH, title: 'Gimnasio' }) }
@@ -173,8 +176,12 @@ export function useTabManager({
   confirmDiscard,
 }: UseTabManagerParams) {
   const dispatch = useAppDispatch()
+  // One save of a note at a time: a save that starts before the last one
+  // answers would send the same base and revision, and its merge would
+  // take the editor's own previous save for a change of the file.
+  const savesByPathRef = useRef<Map<string, Promise<boolean>>>(new Map())
 
-  const persistTextDocumentSource = useCallback(
+  const saveTextDocumentSource = useCallback(
     async (targetPath: string, targetSource: string): Promise<boolean> => {
       const currentTab = store.getState().documents.openTabs.find((tab) => tab.document.path === targetPath)
       if (!currentTab || !isTextFileDocument(currentTab.document) || currentTab.document.source !== targetSource) {
@@ -195,7 +202,18 @@ export function useTabManager({
       if (result.ok && result.content !== undefined) flushPendingEditorChanges()
       const latestTab = store.getState().documents.openTabs.find((tab) => tab.document.path === targetPath)
       if (!latestTab || !isTextFileDocument(latestTab.document) || latestTab.document.source !== targetSource) {
-        // The person kept typing: the next save merges again from the same base.
+        // The person kept typing: the editor's text comes from the one just
+        // sent, so the next save starts from it. When the backend merged,
+        // the file also has what it got meanwhile, and the next save merges
+        // only that (`sentRevision` is the revision of the text sent).
+        if (latestTab && result.ok) {
+          const merged = result.content !== undefined && result.content !== targetSource
+          const revision = merged ? result.sentRevision : result.revision
+          if (!merged || revision) {
+            dispatch(updateTabSavedSource({ path: targetPath, source: targetSource, revision }))
+          }
+          bumpLibraryIndexRevision()
+        }
         return true
       }
       if (result.ok) {
@@ -225,6 +243,20 @@ export function useTabManager({
       return false
     },
     [activeLibraryId, bumpLibraryIndexRevision, dispatch, onMergedSource],
+  )
+
+  const persistTextDocumentSource = useCallback(
+    (targetPath: string, targetSource: string): Promise<boolean> => {
+      const saves = savesByPathRef.current
+      const previous = saves.get(targetPath)
+      const save = () => saveTextDocumentSource(targetPath, targetSource)
+      const next = previous ? previous.then(save, save) : save()
+      saves.set(targetPath, next)
+      const forget = () => { if (saves.get(targetPath) === next) saves.delete(targetPath) }
+      next.then(forget, forget)
+      return next
+    },
+    [saveTextDocumentSource],
   )
 
   const persistOpenTabBeforeClose = useCallback(
@@ -260,6 +292,7 @@ export function useTabManager({
       || tabPath === ROUTINE_WORKSPACE_TAB_PATH
       || tabPath === AI_ACTIONS_WORKSPACE_TAB_PATH
       || tabPath === AI_TASKS_WORKSPACE_TAB_PATH
+      || tabPath === WORKFLOWS_WORKSPACE_TAB_PATH
       || tabPath === RECIPES_WORKSPACE_TAB_PATH
       || tabPath === HEALTH_WORKSPACE_TAB_PATH
       || tabPath === GYM_WORKSPACE_TAB_PATH
@@ -277,6 +310,7 @@ export function useTabManager({
         || (tabPath === ROUTINE_WORKSPACE_TAB_PATH && !currentSpecialTabs.routine)
         || (tabPath === AI_ACTIONS_WORKSPACE_TAB_PATH && !currentSpecialTabs.aiActions)
         || (tabPath === AI_TASKS_WORKSPACE_TAB_PATH && !currentSpecialTabs.aiTasks)
+        || (tabPath === WORKFLOWS_WORKSPACE_TAB_PATH && !currentSpecialTabs.workflows)
         || (tabPath === RECIPES_WORKSPACE_TAB_PATH && !currentSpecialTabs.recipes)
         || (tabPath === HEALTH_WORKSPACE_TAB_PATH && !currentSpecialTabs.health)
         || (tabPath === GYM_WORKSPACE_TAB_PATH && !currentSpecialTabs.gym)
@@ -298,6 +332,7 @@ export function useTabManager({
         routine: tabPath === ROUTINE_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.routine,
         aiActions: tabPath === AI_ACTIONS_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.aiActions,
         aiTasks: tabPath === AI_TASKS_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.aiTasks,
+        workflows: tabPath === WORKFLOWS_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.workflows,
         recipes: tabPath === RECIPES_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.recipes,
         health: tabPath === HEALTH_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.health,
         gym: tabPath === GYM_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.gym,
@@ -444,6 +479,7 @@ export function useTabManager({
       || tabPath === ROUTINE_WORKSPACE_TAB_PATH
       || tabPath === AI_ACTIONS_WORKSPACE_TAB_PATH
       || tabPath === AI_TASKS_WORKSPACE_TAB_PATH
+      || tabPath === WORKFLOWS_WORKSPACE_TAB_PATH
       || tabPath === RECIPES_WORKSPACE_TAB_PATH
       || tabPath === HEALTH_WORKSPACE_TAB_PATH
       || tabPath === GYM_WORKSPACE_TAB_PATH
@@ -461,6 +497,7 @@ export function useTabManager({
         || (tabPath === ROUTINE_WORKSPACE_TAB_PATH && !specialTabs.routine)
         || (tabPath === AI_ACTIONS_WORKSPACE_TAB_PATH && !specialTabs.aiActions)
         || (tabPath === AI_TASKS_WORKSPACE_TAB_PATH && !specialTabs.aiTasks)
+        || (tabPath === WORKFLOWS_WORKSPACE_TAB_PATH && !specialTabs.workflows)
         || (tabPath === RECIPES_WORKSPACE_TAB_PATH && !specialTabs.recipes)
         || (tabPath === HEALTH_WORKSPACE_TAB_PATH && !specialTabs.health)
         || (tabPath === GYM_WORKSPACE_TAB_PATH && !specialTabs.gym)

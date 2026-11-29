@@ -667,3 +667,10 @@
   .finance-phone-plain-icon { width: 44px; height: 44px; }
   .finance-phone-segmented button { height: 40px; }
 }
+
+/* Long months: the groups out of view are not drawn until they scroll in
+   (the browser keeps their last size, so the scroll does not jump). */
+.finance-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}

@@ -41,7 +41,7 @@ import { toggleTheme, setAiSettings, setInkMathPreferences, setExplorerRefreshIn
 import { selectTheme, selectAiSettings, selectInkMathPreferences, selectExplorerRefreshIntervalMs, selectTelegramSettings, selectTaskManagerPublicationPreferences } from '../../features/preferences/preferencesSelectors'
 import { setSelectedLibraryId } from '../../features/library/librarySlice'
 import { selectSelectedLibraryId, selectActiveLibrary } from '../../features/library/librarySelectors'
-import { setActiveTabPath, COLDPASS_WORKSPACE_TAB_PATH } from '../../features/documents/documentsSlice'
+import { activateSpecialTab, setActiveTabPath, COLDPASS_WORKSPACE_TAB_PATH } from '../../features/documents/documentsSlice'
 import { selectTreeNodes, selectActiveDocument, selectActiveWorkspaceView, selectFlatFileList } from '../../features/documents/documentsSelectors'
 import { notiaTimer } from '../../services/runtime/notiaLogger'
 import { saveAiPreferences } from '../../services/preferences/aiSettingsStorage'
@@ -51,6 +51,8 @@ import type { MarkdownDocumentUpdate, MarkdownSelectionContext } from '../../typ
 import { DEFAULT_LIBRARY_CONTEXTS, type LibraryContext } from '../../services/contexts/libraryContexts'
 import { TASK_MANAGER_LOCAL_LIBRARY_USER_ID } from '../../modules/task-manager/types/taskManagerTypes'
 import { PerformanceProfiler } from './PerformanceProfiler'
+import { WorkflowApprovalBanner } from '../../modules/workflows/components/WorkflowApprovalBanner'
+import { subscribeOpenWorkflow } from '../../modules/workflows/services/workflowNavigation'
 
 /**
  * What the shell reads of the active document: its text changes on every
@@ -63,6 +65,8 @@ function selectActiveDocumentIdentity(state: RootState) {
 
 function NotiaMenuComponent() {
   const dispatch = useAppDispatch()
+  // «Abrir workflow» in a chat reply opens the Workflows tab, which takes it.
+  useEffect(() => subscribeOpenWorkflow(() => { dispatch(activateSpecialTab('workflows')) }), [dispatch])
   const isRightChatPanelOpen = useAppSelector(selectIsRightChatPanelOpen)
   const theme = useAppSelector(selectTheme)
   const explorerRefreshIntervalMs = useAppSelector(selectExplorerRefreshIntervalMs)
@@ -631,6 +635,8 @@ function NotiaMenuComponent() {
           <PerformanceProfiler id="right-panel">
             <NotiaRightPanel
               isMeetingContext={activeWorkspaceView === 'meeting'}
+              isAiTasksContext={activeWorkspaceView === 'ai-tasks'}
+              isWorkflowsContext={activeWorkspaceView === 'workflows'}
               agentCorpusPaths={rightPanelAgentCorpusPaths}
               agentScope={rightPanelAgentScope}
               previousChats={previousChatFiles}
@@ -674,6 +680,7 @@ function NotiaMenuComponent() {
           handleSubmitColdPassCredential={handleSubmitColdPassCredential}
           handleCloseColdPassCredentialModal={handleCloseColdPassCredentialModal}
         />
+        <WorkflowApprovalBanner library={activeLibrary} />
       </div>
     </NotiaActionsProvider>
   )

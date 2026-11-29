@@ -794,14 +794,53 @@ fn exercise_row(exercise: &Exercise, catalog: &Catalog, data: &GymData) -> Value
     })
 }
 
+/// A set as a person reads it: «10 reps · 20 kg».
+fn set_text(set: &super::SetPlan) -> String {
+    let number = |value: f64| if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") };
+    match (set.reps, set.weight) {
+        (Some(reps), Some(weight)) if weight > 0.0 => format!("{} reps · {} kg", number(reps), number(weight)),
+        (Some(reps), _) => format!("{} reps", number(reps)),
+        (None, Some(weight)) if weight > 0.0 => format!("{} kg", number(weight)),
+        _ => "sin carga".to_string(),
+    }
+}
+
+/// The routine as Markdown, to read or share: one line per exercise with
+/// its sets.
+fn routine_text(routine: &Routine, catalog: &Catalog) -> String {
+    let mut lines = vec![format!("**{}**{}", routine.name, if routine.focus.trim().is_empty() { String::new() } else { format!(" · {}", routine.focus.trim()) })];
+    for (index, item) in routine.items.iter().enumerate() {
+        let name = catalog.exercise(&item.exercise).map(|exercise| exercise.name.as_str()).unwrap_or("Ejercicio eliminado");
+        let sets = item.sets.iter().map(set_text).collect::<Vec<_>>();
+        let same = sets.windows(2).all(|pair| pair[0] == pair[1]);
+        let detail = match sets.as_slice() {
+            [] => "sin series".to_string(),
+            [first, ..] if same => format!("{} × {first}", sets.len()),
+            _ => sets.join(", "),
+        };
+        lines.push(format!("{}. {name} — {detail}", index + 1));
+    }
+    lines.join("\n")
+}
+
 fn routine_json(routine: &Routine, catalog: &Catalog, data: &GymData) -> Value {
     let session = data.session.as_ref().filter(|session| session.routine_id == routine.id);
+    let sets_total: usize = routine.items.iter().map(|item| item.sets.len()).sum();
+    let sets_done = session.map(|session| routine.items.iter().map(|item| (0..item.sets.len()).filter(|index| session.is_done(&item.id, *index)).count()).sum::<usize>());
     json!({
         "id": routine.id,
         "name": routine.name,
         "focus": routine.focus,
         "days": days_text(&routine.days),
         "color": routine.color,
+        "summary": {
+            "exercises": routine.items.len(),
+            "sets": sets_total,
+            "inProgress": session.is_some_and(|session| session.active()),
+            "setsDone": sets_done,
+            "setsPending": sets_done.map(|done| sets_total.saturating_sub(done)),
+        },
+        "text": routine_text(routine, catalog),
         "exercises": routine.items.iter().map(|item| {
             let exercise = catalog.exercise(&item.exercise);
             json!({
@@ -820,6 +859,16 @@ fn routine_json(routine: &Routine, catalog: &Catalog, data: &GymData) -> Value {
             })
         }).collect::<Vec<_>>(),
     })
+}
+
+/// Whether today had a workout: «hecho» (one is saved today), «toca» (a
+/// routine is planned for today and none is saved yet) or «no toca».
+fn today_status(data: &GymData, today: Date) -> Value {
+    let weekday = today.weekday().to_monday_zero_offset() as u8;
+    let planned = data.routines.iter().filter(|routine| routine.days.contains(&weekday)).map(|routine| routine.name.clone()).collect::<Vec<_>>();
+    let done = data.workouts.iter().filter(|workout| workout.date == today.to_string()).map(|workout| workout.routine_name.clone()).collect::<Vec<_>>();
+    let status = if !done.is_empty() { "hecho" } else if planned.is_empty() { "no toca" } else { "toca y no está cargado" };
+    json!({ "status": status, "planned": planned, "done": done })
 }
 
 /// Lo que lee el modelo con una herramienta de lectura.
@@ -842,6 +891,7 @@ pub fn read_tool(name: &str, arguments: &Value, data: &GymData, catalog: &Catalo
                 })).collect::<Vec<_>>(),
                 "week": panel.week_label,
                 "next": panel.next_label,
+                "todayStatus": today_status(data, today),
                 "stats": panel.stats.iter().map(|stat| json!({ "key": stat.key, "value": stat.value, "detail": stat.sub })).collect::<Vec<_>>(),
                 "muscles": panel.muscles.iter().filter(|muscle| muscle.state != "none").map(|muscle| json!({ "muscle": muscle.name, "state": muscle.detail })).collect::<Vec<_>>(),
                 "advice": panel.advice,

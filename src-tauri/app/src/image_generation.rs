@@ -4,8 +4,9 @@
 //! separate process, one image at a time; and the images each request made,
 //! kept in memory until the chat or Telegram takes them with the reply. The
 //! rules (files, arguments, size, command) live in
-//! `backend_core::image_generation`. Only Windows generates images: an
-//! Android client asks its host, whose chat turns run there.
+//! `backend_core::image_generation`. Windows and Linux generate images
+//! (`sd-cli` with Vulkan): an Android client asks its host, whose chat
+//! turns run there.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -24,6 +25,10 @@ use crate::host::{AppHandle, Manager};
 
 #[cfg(target_os = "windows")]
 const RUNTIME_RELATIVE_PATH: &str = "resources/stable-diffusion/runtime/windows-x86_64/sd-cli.exe";
+#[cfg(target_os = "linux")]
+const RUNTIME_RELATIVE_PATH: &str = "resources/stable-diffusion/runtime/linux-x86_64/sd-cli";
+/// The computers that generate images: the ones `sd-cli` is built for.
+const GENERATES_IMAGES: bool = cfg!(any(target_os = "windows", target_os = "linux"));
 /// A 1024 × 1024 image takes about a minute on a 12 GB card; a larger
 /// one, or a card that falls back to the CPU, takes longer.
 const RUN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -111,7 +116,7 @@ fn models_dir(app: &AppHandle) -> Result<PathBuf, BackendError> {
 }
 
 /// `sd-cli`, from the packaged resources (the source tree in development).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn runtime_path(app: &AppHandle) -> Result<PathBuf, BackendError> {
     #[cfg(debug_assertions)]
     {
@@ -127,7 +132,7 @@ fn runtime_path(app: &AppHandle) -> Result<PathBuf, BackendError> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn runtime_path(_app: &AppHandle) -> Result<PathBuf, BackendError> {
     Err(unsupported())
 }
@@ -135,7 +140,7 @@ fn runtime_path(_app: &AppHandle) -> Result<PathBuf, BackendError> {
 fn unsupported() -> BackendError {
     BackendError::new(
         BackendErrorCode::Unsupported,
-        "Las imágenes se generan en la PC con Windows; desde el celular, conectate a ella como cliente.",
+        "Las imágenes se generan en una computadora con Windows o Linux; desde el celular, conectate a ella como cliente.",
         false,
     )
 }
@@ -152,10 +157,10 @@ fn models_ready(app: &AppHandle) -> bool {
     models_dir(app).is_ok_and(|directory| MODEL_FILES.iter().all(|file| file_ready(&directory, file)))
 }
 
-/// Whether this device can generate images now: Windows, with `sd-cli`
-/// and every model file. The image tools are offered only then.
+/// Whether this device can generate images now: Windows or Linux, with
+/// `sd-cli` and every model file. The image tools are offered only then.
 pub(crate) fn is_available(app: &AppHandle) -> bool {
-    cfg!(target_os = "windows") && runtime_ready(app) && models_ready(app)
+    GENERATES_IMAGES && runtime_ready(app) && models_ready(app)
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +184,7 @@ fn download() -> &'static Mutex<Download> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImageModelsStatus {
-    /// This device generates images (Windows).
+    /// This device generates images (Windows or Linux).
     supported: bool,
     /// `sd-cli` is in the resources.
     runtime_ready: bool,
@@ -203,7 +208,7 @@ fn status(app: &AppHandle) -> ImageModelsStatus {
         .map(|state| (state.running, state.downloaded, state.error.clone()))
         .unwrap_or((false, 0, None));
     ImageModelsStatus {
-        supported: cfg!(target_os = "windows"),
+        supported: GENERATES_IMAGES,
         runtime_ready: runtime_ready(app),
         installed: models_ready(app),
         total_bytes: images::total_model_bytes(),
@@ -246,7 +251,7 @@ async fn download_file(directory: &Path, file: &ModelFile, before: u64, cancel: 
         offset = 0;
     }
     let mut hasher = if offset > 0 { file_sha256(&part).map_err(|_| "No se pudo leer la descarga parcial.".to_string())? } else { sha2::Sha256::new() };
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::client_builder()
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(120))
         .build()
@@ -325,7 +330,7 @@ fn run_download(app: AppHandle, cancel: Arc<AtomicBool>) {
 /// Starts downloading the missing model files in the background (about
 /// 11.3 GB in all), unless a download already runs.
 pub(crate) fn start_download(app: &AppHandle) -> Result<ImageModelsStatus, BackendError> {
-    if !cfg!(target_os = "windows") {
+    if !GENERATES_IMAGES {
         return Err(unsupported());
     }
     {
@@ -389,7 +394,7 @@ pub(crate) fn backend_delete_image_models(app: AppHandle) -> Result<ImageModelsS
 pub(crate) fn release_ollama_gpu(url: &str) {
     let url = url.trim_end_matches('/').to_string();
     let released = crate::host::async_runtime::block_on(async move {
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
+        let client = crate::http_client::client_builder().timeout(Duration::from_secs(5)).build().ok()?;
         let loaded = client.get(format!("{url}/api/ps")).send().await.ok()?.json::<serde_json::Value>().await.ok()?;
         let mut released = 0;
         for model in loaded.get("models")?.as_array()? {
@@ -538,10 +543,22 @@ pub(crate) fn generate(
     app: &AppHandle,
     control: &RequestControl,
     request_id: &str,
-    mut job: ImageJob,
+    job: ImageJob,
     reference: Option<String>,
 ) -> Result<serde_json::Value, BackendError> {
-    if !cfg!(target_os = "windows") {
+    let (png, job) = draw(app, control, job, reference)?;
+    let size = job.size.unwrap_or((1024, 1024));
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H-%M-%S").to_string();
+    let name = images::image_file_name(&stamp, generated_count(request_id) + 1);
+    keep_generated(request_id, GeneratedImage { name: name.clone(), base64: base64::engine::general_purpose::STANDARD.encode(&png), media_type: "image/png" });
+    Ok(images::tool_result(&name, size, job.seed, job.reference.as_deref()))
+}
+
+/// Draws the image of `job` (an edit starts from `reference`, an image in
+/// Base64): one at a time, after the GPU is free. The PNG and the job with
+/// its final size.
+pub(crate) fn draw(app: &AppHandle, control: &RequestControl, mut job: ImageJob, reference: Option<String>) -> Result<(Vec<u8>, ImageJob), BackendError> {
+    if !GENERATES_IMAGES {
         return Err(unsupported());
     }
     if !is_available(app) {
@@ -559,11 +576,18 @@ pub(crate) fn generate(
     std::fs::create_dir_all(&work).map_err(|_| internal("No se pudo preparar la carpeta de trabajo de la imagen."))?;
     let png = run_sd_cli(app, control, &job, size, reference.as_ref().map(|(png, _)| png.as_slice()), &work);
     let _ = std::fs::remove_dir_all(&work);
-    let png = png?;
-    let stamp = chrono::Local::now().format("%Y-%m-%d-%H-%M-%S").to_string();
-    let name = images::image_file_name(&stamp, generated_count(request_id) + 1);
-    keep_generated(request_id, GeneratedImage { name: name.clone(), base64: base64::engine::general_purpose::STANDARD.encode(&png), media_type: "image/png" });
-    Ok(images::tool_result(&name, size, job.seed, job.reference.as_deref()))
+    Ok((png?, job))
+}
+
+/// Why this device does not generate images, or `None` when it does.
+pub(crate) fn unavailable_reason(app: &AppHandle) -> Option<&'static str> {
+    if !GENERATES_IMAGES {
+        Some("Las imágenes se generan en la PC con Windows o Linux.")
+    } else if !is_available(app) {
+        Some("En esta PC faltan los modelos de imágenes: descargalos en Configuración → Imágenes.")
+    } else {
+        None
+    }
 }
 
 /// A seed that changes on every image.
@@ -662,9 +686,10 @@ mod tests {
 
     /// The real model on this PC: `NOTIA_IMAGE_PROBE_DATA` is the app data
     /// folder that holds `image-models/` (for example
-    /// `%APPDATA%\com.gabriel.notia`). Generates a small image, edits it by
-    /// its reference and cancels a third one midway.
-    #[cfg(target_os = "windows")]
+    /// `%APPDATA%\com.gabriel.notia` or `~/.local/share/com.gabriel.notia`).
+    /// Generates a small image, edits it by its reference and cancels a third
+    /// one midway.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[test]
     #[ignore]
     fn generates_edits_and_cancels_with_the_real_model() {

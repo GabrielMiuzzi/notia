@@ -70,7 +70,7 @@ impl LlamaCloudAdapter {
                 "Configurá la clave de LlamaCloud en la configuración de la biblioteca para extraer documentos."
                     .to_string()
             })?;
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::client_builder()
             .timeout(Duration::from_secs(45))
             .build()
             .map_err(|_| "No se pudo iniciar el cliente de extracción.".to_string())?;

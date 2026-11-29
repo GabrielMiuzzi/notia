@@ -77,6 +77,23 @@ export function listAiModels(preferences: AiPreferences): Promise<AiModelOption[
   return call('ai_list_models', { settings: settingsOf(preferences) }, 'No se pudo listar los modelos de IA.')
 }
 
+/** An operation of the agent that asks for confirmation. */
+export interface ConfirmableOperation {
+  name: string
+  label: string
+}
+
+export interface ConfirmationGroup {
+  id: string
+  label: string
+  tools: ConfirmableOperation[]
+}
+
+/** The operations that ask for confirmation, grouped as the settings show them. */
+export function listConfirmationOperations(): Promise<ConfirmationGroup[]> {
+  return callBackend<ConfirmationGroup[]>('ai_confirmation_operations')
+}
+
 /** Model a chat uses with these preferences. */
 export function resolveActiveModel(preferences: AiPreferences): Promise<string> {
   return call('ai_resolve_model', { settings: settingsOf(preferences) }, 'No hay modelos disponibles en Ollama.')

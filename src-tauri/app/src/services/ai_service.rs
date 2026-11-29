@@ -214,7 +214,7 @@ pub enum AiChatStreamDelta {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn build_client(timeout_secs: u64) -> Result<Client, String> {
-    Client::builder()
+    crate::http_client::client_builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|error| format!("No se pudo inicializar el cliente HTTP de IA: {error}"))

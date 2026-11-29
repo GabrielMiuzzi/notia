@@ -157,26 +157,10 @@ async function registerIconPacks() {
       return
     }
 
-    const [
-      faModule,
-      faSolidModule,
-      faBrandsModule,
-      gcpModule,
-      simpleIconsModule,
-    ] = await Promise.all([
-      import('@iconify-json/fa').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/fa-solid').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/fa-brands').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/gcp').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/simple-icons').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-    ])
-
-    const packs: { name: string; icons: unknown }[] = []
-    if (faModule) packs.push({ name: 'fa', icons: faModule })
-    if (faSolidModule) packs.push({ name: 'fa-solid', icons: faSolidModule })
-    if (faBrandsModule) packs.push({ name: 'fa-brands', icons: faBrandsModule })
-    if (gcpModule) packs.push({ name: 'gcp', icons: gcpModule })
-    if (simpleIconsModule) packs.push({ name: 'simple-icons', icons: simpleIconsModule })
+    const { loadIconifyPack } = await import('virtual:notia-iconify-packs')
+    const names = ['fa', 'fa-solid', 'fa-brands', 'gcp', 'simple-icons'] as const
+    const loaded = await Promise.all(names.map(async (name) => ({ name, icons: await loadIconifyPack(name) })))
+    const packs = loaded.filter((pack) => pack.icons !== null)
 
     if (packs.length > 0) {
       await mm.registerIconPacks(packs)

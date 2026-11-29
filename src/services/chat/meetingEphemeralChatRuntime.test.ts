@@ -27,6 +27,11 @@ describe('meetingEphemeralChatRuntime', () => {
   it('sends the question with the transcript as a Meeting turn', async () => {
     const library = { id: 'library-1', name: 'Vault', path: 'C:/vault' } as never
     const onAgentProgress = vi.fn()
+    const prompts = {
+      requestClarification: vi.fn(),
+      requestConfirmation: vi.fn(),
+      requestExecutionPlanApproval: vi.fn(),
+    }
     const answer = await runMeetingEphemeralChatReply({
       aiPreferences: {
         ollamaUrl: 'http://localhost:11434',
@@ -41,6 +46,7 @@ describe('meetingEphemeralChatRuntime', () => {
       previousMessages: [],
       signal: new AbortController().signal,
       onAgentProgress,
+      prompts,
     })
 
     expect(answer).toBe('respuesta')
@@ -53,7 +59,8 @@ describe('meetingEphemeralChatRuntime', () => {
         promptName: 'default.md',
         chat: { kind: 'transient', messages: [] },
       }),
-      expect.objectContaining({ onAgentProgress }),
+      // Questions and confirmations go to the chat's thread, not to native dialogs.
+      expect.objectContaining({ onAgentProgress, ...prompts }),
     )
   })
 
@@ -69,6 +76,7 @@ describe('meetingEphemeralChatRuntime', () => {
       prompt: 'Hola',
       previousMessages: [],
       signal: controller.signal,
+      prompts: {},
     })
     expect(abort).toHaveBeenCalled()
   })

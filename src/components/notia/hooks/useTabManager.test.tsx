@@ -85,6 +85,7 @@ describe('useTabManager and the editor’s pending text', () => {
 describe('useTabManager and the module tabs', () => {
   afterEach(() => {
     store.dispatch(resetTabs())
+    documents.writeLibraryDocument.mockReset()
   })
 
   it('closes Gimnasio without Salud open', async () => {
@@ -129,6 +130,53 @@ describe('useTabManager and the module tabs', () => {
     expect(documents.writeLibraryDocument).toHaveBeenCalledWith('lib', 'A.md', 'Uno editado\nDos\n', { expectedRevision: 'r1', baseContent: 'Uno\nDos\n' })
     expect(onMergedSource).toHaveBeenCalledWith('A.md', 'Uno editado\nDos del agente\n', 'r3')
     expect(store.getState().documents.dialogState).toBeNull()
+  })
+
+  it('saves a note one at a time and starts from a save that ended while the person typed', async () => {
+    openNote('A.md', 'Hola\n', 'r1')
+    store.dispatch(updateTabSource({ path: 'A.md', source: 'Hola mundo\n' }))
+    let answer: (value: unknown) => void = () => {}
+    documents.writeLibraryDocument.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    documents.writeLibraryDocument.mockResolvedValueOnce({ ok: true, revision: 'r3' })
+    const onMergedSource = vi.fn()
+    const { result } = renderTabManager({ onMergedSource })
+
+    let first: Promise<boolean> = Promise.resolve(true)
+    let second: Promise<boolean> = Promise.resolve(true)
+    act(() => { first = result.current.persistTextDocumentSource('A.md', 'Hola mundo\n') })
+    // The save is slow (the copy syncs over a slow network) and the person keeps typing.
+    store.dispatch(updateTabSource({ path: 'A.md', source: 'Hola mundo cruel\n' }))
+    act(() => { second = result.current.persistTextDocumentSource('A.md', 'Hola mundo cruel\n') })
+    expect(documents.writeLibraryDocument).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      answer({ ok: true, revision: 'r2' })
+      await first
+      await second
+    })
+
+    // The second save starts from the first one's text and revision: nothing to merge.
+    expect(documents.writeLibraryDocument).toHaveBeenLastCalledWith('lib', 'A.md', 'Hola mundo cruel\n', { expectedRevision: 'r2', baseContent: 'Hola mundo\n' })
+    expect(onMergedSource).not.toHaveBeenCalled()
+    expect(store.getState().documents.dialogState).toBeNull()
+    expect(store.getState().documents.openTabs[0]).toMatchObject({ latestSavedSource: 'Hola mundo cruel\n', latestSavedRevision: 'r3', saveStatus: 'idle' })
+  })
+
+  it('after a merge while the person typed, merges next only what the file got', async () => {
+    openNote('A.md', 'Uno\nDos\n', 'r1')
+    store.dispatch(updateTabSource({ path: 'A.md', source: 'Uno editado\nDos\n' }))
+    const onMergedSource = vi.fn()
+    const { result } = renderTabManager({ onMergedSource })
+    documents.writeLibraryDocument.mockImplementationOnce(async () => {
+      store.dispatch(updateTabSource({ path: 'A.md', source: 'Uno editado y más\nDos\n' }))
+      return { ok: true, revision: 'r3', content: 'Uno editado\nDos del agente\n', mergeConflicts: 0, sentRevision: 'r-sent' }
+    })
+
+    await act(async () => { await result.current.persistTextDocumentSource('A.md', 'Uno editado\nDos\n') })
+
+    expect(onMergedSource).not.toHaveBeenCalled()
+    expect(sourceOf('A.md')).toBe('Uno editado y más\nDos\n')
+    expect(store.getState().documents.openTabs[0]).toMatchObject({ latestSavedSource: 'Uno editado\nDos\n', latestSavedRevision: 'r-sent', saveStatus: 'saving' })
   })
 
   it('never traps a tab whose note cannot be saved', async () => {

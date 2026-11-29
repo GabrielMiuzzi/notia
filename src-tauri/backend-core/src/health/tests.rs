@@ -435,6 +435,8 @@ fn tools_read_arguments_into_the_same_changes() {
 
     let summary = summary_view(&data, TODAY);
     assert_eq!(summary["todayFood"]["kcal"], json!(840.0));
+    assert_eq!(summary["todayFood"]["logged"], json!(true));
+    assert!(summary["todayFood"]["mainMealsMissing"].is_array());
     assert_eq!(summary["plan"]["kind"], json!("maintenance"));
     assert_eq!(summary["lastMeasurement"]["values"]["grasaPct"]["state"], json!("Alto"));
     assert!(summary_view(&HealthData::default(), TODAY)["message"].as_str().unwrap_or_default().contains("save_health_profile"));

@@ -94,6 +94,8 @@ export interface MeetingSessionOptions {
   settings: unknown
   /** The part of the library the meeting's AI consults; none when missing. */
   aiContext?: MeetingAiContext | null
+  /** The library open in the window: Rust reads its `words.md` for every AI pass of the meeting. */
+  libraryId?: string | null
 }
 
 export interface StartSpeechSessionInput {

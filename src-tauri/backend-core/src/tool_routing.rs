@@ -16,6 +16,13 @@
 //! or the conversational one when the person shares something of their
 //! life or just wants to chat.
 //!
+//! It also picks the agent that answers among the prompts of
+//! `.agent/promps` (`with_agent_choice`, `RouterDecision::agent`): the
+//! selected one unless the rules or another agent's description say that
+//! agent handles this kind of request ("para finanzas usá contador.md").
+//! The router reads each agent's description and only the lines of the
+//! rules that name an agent (`agent_rule_lines`).
+//!
 //! The areas are not fixed for the turn: when the agent finds that the
 //! request needs another module, it calls `change_tool_areas` and the same
 //! run goes on with the tools of the new areas, as many times as it needs
@@ -48,6 +55,11 @@ const MAX_ROUTER_LAST_MESSAGE_CHARS: usize = 1_500;
 /// Images of the last message the router looks at; reading an image is
 /// slow on a local model and the first ones tell what the request is.
 pub const MAX_ROUTER_IMAGES: usize = 2;
+/// Agents the router chooses among; the rest are left out of the call.
+pub const MAX_ROUTER_AGENTS: usize = 20;
+const MAX_AGENT_DESCRIPTION_CHARS: usize = 240;
+const MAX_AGENT_RULE_LINES: usize = 20;
+const MAX_AGENT_RULE_CHARS: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolArea {
@@ -123,7 +135,7 @@ impl ToolArea {
             Self::Images => "Imágenes: generar una imagen nueva a partir de una descripción (foto, ilustración, dibujo, logo, cartel, ícono) o editar una imagen de la conversación (cambiarle algo, agregarle o quitarle elementos o texto, sacarle el fondo)",
             Self::Browser => "Navegador web de la PC host: abrir y recorrer sitios, hacer clic, completar formularios y buscadores, usar una cuenta con la sesión iniciada, leer o capturar una página que necesita interacción (no para una búsqueda simple en la web)",
             Self::WhatsApp => "WhatsApp del usuario: ver sus chats habilitados, leer los mensajes y las imágenes que le mandaron, escribirle a alguien o a un grupo y mandarle un archivo de la biblioteca",
-            Self::Scripts => "Scripts Python de soporte de .agent/scripts: correr uno como herramienta, o escribir uno nuevo para un trabajo difícil, largo o repetitivo sin herramienta propia (procesar muchos archivos, convertir formatos, cálculos, análisis de datos, informes)",
+            Self::Scripts => "Scripts Python de soporte de .agent/scripts y workflows de .agent/workflows (cadenas de scripts, nodos IA e Imagen): correr uno como herramienta, escribir un script nuevo para un trabajo difícil, largo o repetitivo sin herramienta propia (procesar muchos archivos, convertir formatos, cálculos, análisis de datos, informes), o armar, cambiar o correr un workflow",
             Self::Actions => "Acciones IA: lo que la IA hace sola en un horario y te responde por Telegram (recordatorios, tareas a una hora o que se repiten, la revisión de cada hora): ver, crear, cambiar, pausar, borrar, ejecutar ahora o reintentar",
         }
     }
@@ -455,6 +467,103 @@ pub fn with_prompt_choice(system: String) -> String {
     )
 }
 
+/// An agent of `.agent/promps` the router may choose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterAgent {
+    pub file_name: String,
+    /// What the agent is for: the `description` of its frontmatter, or else
+    /// the first line of its prompt.
+    pub description: String,
+}
+
+impl RouterAgent {
+    pub fn from_source(file_name: &str, source: &str) -> Self {
+        let description = crate::page_links::frontmatter_value(source, "description")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                crate::prompt::strip_frontmatter(source)
+                    .lines()
+                    .map(|line| line.trim().trim_start_matches('#').trim())
+                    .find(|line| !line.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        Self { file_name: file_name.to_string(), description: clipped(&description, MAX_AGENT_DESCRIPTION_CHARS) }
+    }
+
+    /// The file name without `.md`, as the rules usually name it.
+    fn stem(&self) -> &str {
+        self.file_name.strip_suffix(".md").or_else(|| self.file_name.strip_suffix(".MD")).unwrap_or(&self.file_name)
+    }
+}
+
+/// The lines of the rules that name one of `agents` (by its file name or
+/// without `.md`), so the router follows rules such as "para finanzas usá
+/// contador" without reading every rule.
+pub fn agent_rule_lines(rules: &str, agents: &[RouterAgent]) -> Vec<String> {
+    let names = agents
+        .iter()
+        .filter(|agent| !agent.file_name.eq_ignore_ascii_case(crate::agent_workspace::DEFAULT_PROMPT_FILE))
+        .map(|agent| agent.stem().to_lowercase())
+        .filter(|stem| stem.chars().count() >= 3)
+        .collect::<Vec<_>>();
+    crate::prompt::strip_frontmatter(rules)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("<!--"))
+        .filter(|line| {
+            let lowered = line.to_lowercase();
+            names.iter().any(|name| lowered.contains(name.as_str()))
+        })
+        .take(MAX_AGENT_RULE_LINES)
+        .map(|line| clipped(line, MAX_AGENT_RULE_CHARS))
+        .collect()
+}
+
+/// Adds to the routing call the choice of the agent that answers: `current`
+/// unless the rules or another agent's description say otherwise.
+pub fn with_agent_choice(system: String, agents: &[RouterAgent], current: &str, rules: &[String]) -> String {
+    let listed = agents
+        .iter()
+        .take(MAX_ROUTER_AGENTS)
+        .map(|agent| {
+            let default = if agent.file_name.eq_ignore_ascii_case(crate::agent_workspace::DEFAULT_PROMPT_FILE) {
+                " (el asistente general de Notia)"
+            } else {
+                ""
+            };
+            if agent.description.is_empty() {
+                format!("- {}{default}", agent.file_name)
+            } else {
+                format!("- {}{default}: {}", agent.file_name, agent.description)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rules = if rules.is_empty() {
+        String::new()
+    } else {
+        format!("\nReglas de la persona sobre qué agente usar (seguilas):\n{}\n", rules.iter().map(|rule| format!("- {}", rule.trim_start_matches(['-', '*', ' ']))).collect::<Vec<_>>().join("\n"))
+    };
+    format!(
+        "{system}\n\n\
+         Agregá al JSON la clave \"agent\" con el archivo del agente que va a hacer el trabajo. Agentes disponibles:\n{listed}\n{rules}\
+         Ahora responde {current}: dejalo salvo que una regla de la persona o la descripción de otro agente digan claramente que ese otro se ocupa de este pedido. \
+         Si el mensaje continúa un pedido anterior, elegí el agente de ese pedido. \
+         Ejemplo: {{\"areas\": [\"finanzas\"], \"thinking\": true, \"agent\": \"{current}\"}}."
+    )
+}
+
+/// The agent of `agents` an answer names, with or without `.md` and in any
+/// case; `None` when it names none of them.
+pub fn chosen_agent(answer: Option<&str>, agents: &[RouterAgent]) -> Option<String> {
+    let named = answer?.trim().trim_matches(['"', '\'', '`']).trim();
+    agents
+        .iter()
+        .find(|agent| agent.file_name.eq_ignore_ascii_case(named) || agent.stem().eq_ignore_ascii_case(named))
+        .map(|agent| agent.file_name.clone())
+}
+
 /// What the routing call decided for the turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RouterDecision {
@@ -466,6 +575,9 @@ pub struct RouterDecision {
     /// Whether the turn answers with the conversational prompt, when the
     /// call was offered the choice; `None` when the answer does not say.
     pub conversational: Option<bool>,
+    /// The agent the answer names, as written; `chosen_agent` checks it
+    /// against the offered agents.
+    pub agent: Option<String>,
 }
 
 /// The JSON object of a routing answer. Some models write their reasoning
@@ -495,7 +607,13 @@ pub fn parse_router_answer(answer: &str, offered: &[ToolArea]) -> RouterDecision
         Some(mode) if mode == "asistente" => Some(false),
         _ => None,
     };
-    RouterDecision { areas: (!areas.is_empty()).then_some(areas), thinking: value.get("thinking").and_then(Value::as_bool), conversational }
+    let agent = value.get("agent").and_then(Value::as_str).map(str::trim).filter(|agent| !agent.is_empty()).map(str::to_string);
+    RouterDecision {
+        areas: (!areas.is_empty()).then_some(areas),
+        thinking: value.get("thinking").and_then(Value::as_bool),
+        conversational,
+        agent,
+    }
 }
 
 /// Whether a message names the browser or a site to work on.
@@ -507,7 +625,7 @@ fn is_browser_request(message: &str) -> bool {
 
 /// Whether a message names a script.
 fn is_script_request(message: &str) -> bool {
-    const WORDS: [&str; 2] = ["script", "python"];
+    const WORDS: [&str; 3] = ["script", "python", "workflow"];
     let lowered = message.to_lowercase();
     WORDS.iter().any(|word| lowered.contains(word))
 }
@@ -656,12 +774,12 @@ mod tests {
         let offered = [ToolArea::Library, ToolArea::Mail];
         assert_eq!(
             parse_router_answer("```json\n{\"areas\": [\"correo\", \"finanzas\", \"correo\"], \"thinking\": true}\n```", &offered),
-            RouterDecision { areas: Some(vec![ToolArea::Mail]), thinking: Some(true), conversational: None }
+            RouterDecision { areas: Some(vec![ToolArea::Mail]), thinking: Some(true), conversational: None, agent: None }
         );
         // A greeting needs no area and no thinking.
         assert_eq!(
             parse_router_answer("{\"areas\": [], \"thinking\": false}", &offered),
-            RouterDecision { areas: None, thinking: Some(false), conversational: None }
+            RouterDecision { areas: None, thinking: Some(false), conversational: None, agent: None }
         );
         assert_eq!(parse_router_answer("{\"areas\": [\"correo\"]}", &offered).thinking, None);
         assert_eq!(parse_router_answer("no sé", &offered), RouterDecision::default());
@@ -682,7 +800,7 @@ mod tests {
         let offered = [ToolArea::Library, ToolArea::Health];
         assert_eq!(
             parse_router_answer("{\"areas\": [], \"thinking\": false, \"prompt\": \"conversacion\"}", &offered),
-            RouterDecision { areas: None, thinking: Some(false), conversational: Some(true) }
+            RouterDecision { areas: None, thinking: Some(false), conversational: Some(true), agent: None }
         );
         assert_eq!(parse_router_answer("{\"areas\": [\"salud\"], \"prompt\": \"Conversación\"}", &offered).conversational, Some(true));
         assert_eq!(parse_router_answer("{\"areas\": [\"salud\"], \"prompt\": \"asistente\"}", &offered).conversational, Some(false));
@@ -690,9 +808,35 @@ mod tests {
     }
 
     #[test]
+    fn the_router_picks_the_agent_the_rules_name() {
+        let agents = [
+            RouterAgent::from_source("default.md", "Sos Notia."),
+            RouterAgent::from_source("contador.md", "---\ndescription: Lleva las finanzas de la casa\n---\n\nSos un contador."),
+            RouterAgent::from_source("chef.md", "# Cocinero de la casa\n\nArmás menús."),
+        ];
+        assert_eq!(agents[1].description, "Lleva las finanzas de la casa");
+        assert_eq!(agents[2].description, "Cocinero de la casa");
+        let rules = "<!-- NOTIA_AGENT_RULES_VERSION:1 -->\n\n- Para cargar gastos usá el agente Contador.\n- Respondé corto.\n- Las recetas las arma chef.md.";
+        let lines = agent_rule_lines(rules, &agents);
+        assert_eq!(lines, ["- Para cargar gastos usá el agente Contador.", "- Las recetas las arma chef.md."]);
+        let (system, _) = router_prompt(&[ToolArea::Library, ToolArea::Finance], &[], None);
+        let system = with_agent_choice(system, &agents, "default.md", &lines);
+        assert!(system.contains("- contador.md: Lleva las finanzas de la casa"));
+        assert!(system.contains("- default.md (el asistente general de Notia): Sos Notia."));
+        assert!(system.contains("Reglas de la persona sobre qué agente usar (seguilas):\n- Para cargar gastos usá el agente Contador."));
+        assert!(system.contains("Ahora responde default.md"));
+        let decision = parse_router_answer("{\"areas\": [\"finanzas\"], \"agent\": \"Contador\"}", &[ToolArea::Finance]);
+        assert_eq!(decision.agent.as_deref(), Some("Contador"));
+        assert_eq!(chosen_agent(decision.agent.as_deref(), &agents).as_deref(), Some("contador.md"));
+        assert_eq!(chosen_agent(Some("chef.md"), &agents).as_deref(), Some("chef.md"));
+        assert_eq!(chosen_agent(Some("inventado.md"), &agents), None);
+        assert_eq!(chosen_agent(None, &agents), None);
+    }
+
+    #[test]
     fn an_answer_with_the_reasoning_written_before_it_still_reads() {
         let offered = [ToolArea::Library, ToolArea::Finance];
-        let decided = RouterDecision { areas: None, thinking: Some(false), conversational: Some(true) };
+        let decided = RouterDecision { areas: None, thinking: Some(false), conversational: Some(true), agent: None };
         let closed = "Comparte una alegría. Opción: {\"areas\": [\"finanzas\"]}? No.\n{\"areas\": [], \"thinking\": false, \"prompt\": \"conversacion\"}</think>{\"areas\": [], \"thinking\": false, \"prompt\": \"conversacion\"}";
         assert_eq!(parse_router_answer(closed, &offered), decided);
         let open = "Lo pienso: {no es json} y al final\n{\"areas\": [], \"thinking\": false, \"prompt\": \"conversacion\"}";

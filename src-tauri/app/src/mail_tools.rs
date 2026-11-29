@@ -82,7 +82,7 @@ pub(crate) fn has_connected_account(app: &AppHandle, library_id: &str) -> bool {
 }
 
 fn http_client() -> Result<reqwest::Client, BackendError> {
-    reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable())
+    crate::http_client::client_builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable())
 }
 
 /// Google's error for a failed call, in words for the model and the person.

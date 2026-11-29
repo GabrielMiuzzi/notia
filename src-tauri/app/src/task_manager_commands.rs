@@ -81,10 +81,9 @@ pub(crate) fn execute_backend_read_tool(
             })
         }
         "get_task_board_summary" => {
-            let board_id = arguments.get("boardId").and_then(Value::as_str).ok_or_else(|| {
-                BackendError::invalid_input("La consulta necesita boardId.")
-            })?;
-            serde_json::to_value(manager.board_summary(&context, board_id)?).map_err(|_| {
+            let snapshot = manager.read_snapshot(&context)?;
+            let board_id = notia_backend_core::task_board_tool_input::summary_board_id(&snapshot.boards, arguments.get("boardId").and_then(Value::as_str))?;
+            serde_json::to_value(manager.board_summary(&context, &board_id)?).map_err(|_| {
                 BackendError::new(BackendErrorCode::Internal, "No se pudo serializar el resumen del tablero.", true)
             })
         }

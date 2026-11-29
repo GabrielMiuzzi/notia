@@ -5,8 +5,10 @@
 //! the review's verdict) lives here, in the system prompt section of each
 //! phase, so an edited prompt never breaks a task.
 
-use super::{clipped, AiTask, AiTaskPhase, PlannedStep, ReviewOutcome, StepStatus, MAX_STEPS, MAX_STEP_DETAIL_CHARS, MAX_STEP_TITLE_CHARS};
+use super::{clipped, AiTask, AiTaskPhase, PlannedStep, ReviewOutcome, StepStatus, StepWorkflow, MAX_STEPS, MAX_STEP_DETAIL_CHARS, MAX_STEP_TITLE_CHARS};
+use crate::workflows::views::WorkflowSummary;
 use crate::ai_actions::fold;
+use crate::tool_routing::RouterAgent;
 
 /// Characters of a step's report the next phases read.
 const REPORT_CHARS_IN_REQUEST: usize = 4_000;
@@ -36,7 +38,9 @@ Para preguntarle algo a la persona (un dato, una decisión, que revise una lista
 
 /// The request of the planner. A task planned again after its goal
 /// changed shows what was already done, so only what is missing is planned.
-pub fn planner_request(task: &AiTask) -> String {
+/// `agents` are the ones a step may name (`super::step_agents`), and
+/// `workflows` the library's valid workflows.
+pub fn planner_request(task: &AiTask, agents: &[RouterAgent], workflows: &[WorkflowSummary]) -> String {
     let mut text = format!("[Tarea IA «{}» · Planificador]\nObjetivo:\n{}", task.title, task.goal.trim());
     let reports = done_reports(task);
     if task.replan && !reports.is_empty() {
@@ -46,7 +50,62 @@ pub fn planner_request(task: &AiTask) -> String {
     } else {
         text.push_str("\n\nArmá el plan de pasos para cumplir este objetivo.");
     }
+    text.push_str(&guidance_section("Indicaciones de la persona para toda la tarea", &task.guidance));
+    text.push_str(&agents_section(agents));
+    text.push_str(&workflows_section(workflows));
     text
+}
+
+/// What a plan may say about the workflows a step runs.
+fn workflows_section(workflows: &[WorkflowSummary]) -> String {
+    let valid = workflows.iter().filter(|workflow| workflow.valid).collect::<Vec<_>>();
+    if valid.is_empty() {
+        return String::new();
+    }
+    let signature = |ports: &[crate::workflows::PortSpec]| ports.iter().map(|port| format!("{}{}: {}", port.name, if port.required { "*" } else { "" }, port.kind.id())).collect::<Vec<_>>().join(", ");
+    let list = valid
+        .iter()
+        .take(30)
+        .map(|workflow| {
+            let description = if workflow.description.is_empty() { String::new() } else { format!(": {}", workflow.description) };
+            format!("- {}({}) -> {}{description}", workflow.name, signature(&workflow.inputs), signature(&workflow.outputs))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "\n\nWorkflows de la biblioteca (nombre(entradas; * = requerida) -> salidas):\n{list}\nSi un paso es exactamente correr uno de ellos, terminá su línea con [workflow: nombre {{\"entrada\": valor}}] con las entradas que ya sabés (por ejemplo «2. Cargar los gastos — … [workflow: {} {{\"path\": \"Banco/octubre.csv\"}}]»). Una entrada que sale de la salida del workflow de un paso anterior, con el mismo nombre, no hace falta escribirla. Notia corre ese paso sin el modelo cuando tiene todas las entradas requeridas; si falta alguna, lo hace el Ejecutor con run_workflow.",
+        valid[0].name
+    )
+}
+
+/// What the person told the agents, oldest first; empty when nothing.
+fn guidance_section(heading: &str, guidance: &[String]) -> String {
+    if guidance.is_empty() {
+        return String::new();
+    }
+    let lines = guidance.iter().map(|text| format!("- {}", text.trim())).collect::<Vec<_>>().join("\n");
+    format!("\n\n{heading} (seguilas; si chocan, vale la más nueva):\n{lines}")
+}
+
+/// What a plan may say about who works each step, when the library has
+/// agents besides the executor.
+fn agents_section(agents: &[RouterAgent]) -> String {
+    if agents.is_empty() {
+        return String::new();
+    }
+    let list = agents
+        .iter()
+        .map(|agent| {
+            let general = agent.file_name.eq_ignore_ascii_case(crate::agent_workspace::DEFAULT_PROMPT_FILE);
+            let description = if general { "el asistente general de Notia" } else { agent.description.as_str() };
+            if description.is_empty() { format!("- {}", agent.file_name) } else { format!("- {}: {description}", agent.file_name) }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "\n\nAgentes que pueden hacer un paso en lugar del Ejecutor:\n{list}\nSi el objetivo o las reglas de la persona piden que uno de ellos haga cierto trabajo, terminá la línea de ese paso con [agente: archivo.md] (por ejemplo «3. Cargar los gastos — … [agente: {}]»). Sin esa indicación no lo pongas: el paso lo hace el Ejecutor.",
+        agents[0].file_name
+    )
 }
 
 /// The request of the executor for the step at `index`.
@@ -72,7 +131,7 @@ pub fn executor_request(task: &AiTask, index: usize) -> String {
     if !step.notes.is_empty() {
         text.push_str(&format!("
 
-Lo que ya hiciste en este paso, antes de esperar:
+Lo que ya pasó en este paso:
 {}", super::waits::notes_for_request(&step.notes)));
     }
     if let Some(wake) = task.wake.as_deref() {
@@ -81,14 +140,23 @@ Lo que ya hiciste en este paso, antes de esperar:
 Cómo terminó la espera:
 {}", wake.trim()));
     }
-    if step.status == StepStatus::Failed {
+    if let Some(workflow) = &step.workflow {
+        let inputs = if workflow.inputs.is_empty() { String::new() } else { format!(" con las entradas {}", serde_json::Value::Object(workflow.inputs.clone())) };
+        text.push_str(&format!(
+            "\n\nEste paso es correr el workflow {}{inputs}: corrélo con run_workflow, completando las entradas que falten con lo que ya se hizo, y contá en el informe el runId y la salida.",
+            workflow.name
+        ));
+    }
+    if step.status != StepStatus::Done {
         if let Some(report) = step.report.as_deref() {
             text.push_str(&format!(
-                "\n\nEste paso ya se intentó y quedó así:\n{}\nNo repitas lo que ya cambió datos o mandó mensajes: verificá cómo quedó y seguí desde ahí.",
+                "\n\nEste paso ya se intentó (o se hizo antes de que la persona lo cambiara) y quedó así:\n{}\nNo repitas lo que ya cambió datos o mandó mensajes: verificá cómo quedó y seguí desde ahí.",
                 clipped(report, REPORT_CHARS_IN_REQUEST)
             ));
         }
     }
+    text.push_str(&guidance_section("Indicaciones de la persona para toda la tarea", &task.guidance));
+    text.push_str(&guidance_section("Indicaciones de la persona para este paso", &step.guidance));
     text.push_str(&format!(
         "\n\nTe toca el paso {}: {}\n{}\nHacé solo este paso y respondé con su informe.",
         index + 1,
@@ -98,8 +166,9 @@ Cómo terminó la espera:
     text
 }
 
-/// The request of the review.
-pub fn review_request(task: &AiTask) -> String {
+/// The request of the review; `agents` and `workflows` as in
+/// [`planner_request`], for the steps it asks to rework.
+pub fn review_request(task: &AiTask, agents: &[RouterAgent], workflows: &[WorkflowSummary]) -> String {
     let mut text = format!(
         "[Tarea IA «{}» · Review]\nObjetivo:\n{}\n\nPlan:\n{}\n\nInformes de los pasos:\n{}",
         task.title,
@@ -118,7 +187,10 @@ pub fn review_request(task: &AiTask) -> String {
     if let Some(request) = task.review_request.as_deref().filter(|request| !request.trim().is_empty()) {
         text.push_str(&format!("\n\nTe piden revisar especialmente:\n{}", request.trim()));
     }
+    text.push_str(&guidance_section("Indicaciones de la persona para toda la tarea", &task.guidance));
     text.push_str("\n\nRevisá que el objetivo esté cumplido y respondé con el veredicto.");
+    text.push_str(&agents_section(agents));
+    text.push_str(&workflows_section(workflows));
     text
 }
 
@@ -128,7 +200,9 @@ fn plan_lines(task: &AiTask, current: Option<usize>) -> String {
         .enumerate()
         .map(|(index, step)| {
             let mark = if Some(index) == current { "← ahora".to_string() } else { step.status.label().to_lowercase() };
-            format!("{}. {} ({mark})", index + 1, step.title)
+            let agent = step.agent.as_deref().map(|agent| format!(" [agente: {agent}]")).unwrap_or_default();
+            let workflow = step.workflow.as_ref().map(|workflow| format!(" [workflow: {}]", workflow.name)).unwrap_or_default();
+            format!("{}. {}{agent}{workflow} ({mark})", index + 1, step.title)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -139,7 +213,10 @@ fn done_reports(task: &AiTask) -> String {
     let mut lines = Vec::new();
     for (index, step) in task.steps.iter().enumerate() {
         let Some(report) = step.report.as_deref().filter(|_| step.status == StepStatus::Done) else { continue };
-        let report = clipped(report, REPORT_CHARS_IN_REQUEST);
+        let mut report = clipped(report, REPORT_CHARS_IN_REQUEST);
+        if step.report.as_deref().is_some_and(|whole| whole.trim().chars().count() > REPORT_CHARS_IN_REQUEST) {
+            report.push_str(&format!("\n(recortado: get_ai_task con step {} trae el informe completo)", index + 1));
+        }
         used += report.chars().count();
         if used > REPORTS_BUDGET_CHARS {
             lines.push("(los informes siguientes no entran; leé lo que necesites con herramientas)".to_string());
@@ -163,7 +240,7 @@ pub fn parse_plan(answer: &str, goal: &str) -> Vec<PlannedStep> {
     if !written.is_empty() {
         return written;
     }
-    vec![PlannedStep { title: "Cumplir el objetivo".to_string(), detail: clipped(goal, MAX_STEP_DETAIL_CHARS) }]
+    vec![PlannedStep { title: "Cumplir el objetivo".to_string(), detail: clipped(goal, MAX_STEP_DETAIL_CHARS), agent: None, workflow: None }]
 }
 
 fn list_steps(text: &str) -> Vec<PlannedStep> {
@@ -189,16 +266,76 @@ fn numbered_item(line: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_string())
 }
 
-/// A step's title and detail, split at the first « — », « – », «: » or « - ».
+/// A step's title, detail and agent: the agent from its `[agente: x]` (or
+/// `(agente: x)`), the rest split at the first « — », « – », «: » or « - ».
 fn planned_step(item: &str) -> PlannedStep {
     let item = item.replace("**", "");
+    let (item, workflow) = workflow_tag(&item);
+    let (item, agent) = agent_tag(&item);
     let item = item.trim();
     let split = [" — ", " – ", ": ", " - "].iter().filter_map(|separator| item.find(separator).map(|at| (at, separator.len()))).min();
     let (title, detail) = match split {
         Some((at, length)) => (&item[..at], &item[at + length..]),
         None => (item, ""),
     };
-    PlannedStep { title: clipped(title, MAX_STEP_TITLE_CHARS), detail: clipped(detail, MAX_STEP_DETAIL_CHARS) }
+    PlannedStep { title: clipped(title, MAX_STEP_TITLE_CHARS), detail: clipped(detail, MAX_STEP_DETAIL_CHARS), agent, workflow }
+}
+
+/// The item without its `[workflow: name {…}]` tag, and the workflow it
+/// names with the inputs written (a JSON object, optional).
+fn workflow_tag(item: &str) -> (String, Option<StepWorkflow>) {
+    let lowered = item.to_lowercase();
+    let Some(at) = lowered.find("[workflow:") else { return (item.to_string(), None) };
+    let rest = &item[at + "[workflow:".len()..];
+    let Some(end) = rest.rfind(']') else { return (item.to_string(), None) };
+    let body = rest[..end].trim();
+    let (name, inputs) = match body.find('{') {
+        Some(brace) => (body[..brace].trim(), serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(body[brace..].trim()).unwrap_or_default()),
+        None => (body, serde_json::Map::new()),
+    };
+    let name = name.trim_matches(['"', '\'', '`', '«', '»']).trim();
+    let tail = rest[end + 1..].trim();
+    let without = format!("{}{}", item[..at].trim_end(), if tail.is_empty() { String::new() } else { format!(" {tail}") });
+    match crate::workflows::validate_name(name) {
+        Ok(name) => (without, Some(StepWorkflow { name, inputs })),
+        Err(_) => (without, None),
+    }
+}
+
+/// The report of a step whose workflow Notia ran without the model.
+pub fn workflow_step_report(view: &crate::workflows::run::RunView, output: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+    use crate::workflows::run::RunStatus;
+    let status = match view.status {
+        RunStatus::Completed => "terminó bien".to_string(),
+        RunStatus::Stopped => format!("se detuvo: {}", view.stop_reason.as_deref().unwrap_or("sin motivo")),
+        _ => format!("falló: {}", view.error.as_deref().unwrap_or("sin detalle")),
+    };
+    let mut report = format!("Corrí el workflow {} sin el modelo (corrida {}): {status}.", view.workflow, view.id);
+    if let Some(output) = output {
+        let text = serde_json::to_string_pretty(&serde_json::Value::Object(output.clone())).unwrap_or_default();
+        report.push_str(&format!("\n\nSalida:\n```json\n{}\n```", clipped(&text, 4_000)));
+    }
+    report
+}
+
+/// The item without its `[agente: x]` tag, and the `x` it names.
+fn agent_tag(item: &str) -> (String, Option<String>) {
+    for (open, close) in [('[', ']'), ('(', ')')] {
+        for (at, _) in item.match_indices(open) {
+            let rest = &item[at + open.len_utf8()..];
+            let Some(name) = ["agente:", "agent:"].iter().find_map(|label| {
+                rest.get(..label.len()).filter(|head| head.eq_ignore_ascii_case(label)).map(|_| &rest[label.len()..])
+            }) else {
+                continue;
+            };
+            let Some(end) = name.find(close) else { continue };
+            let agent = name[..end].trim().trim_matches(['"', '\'', '`', '«', '»']).trim().to_string();
+            let tail = &name[end + close.len_utf8()..];
+            let without = format!("{}{}", item[..at].trim_end(), if tail.trim().is_empty() { String::new() } else { format!(" {}", tail.trim()) });
+            return (without, Some(agent).filter(|agent| !agent.is_empty()));
+        }
+    }
+    (item.to_string(), None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

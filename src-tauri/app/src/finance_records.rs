@@ -141,7 +141,8 @@ fn purchase_storage_error(step: &str, error: rusqlite::Error) -> String {
 pub(crate) fn purchase_mismatch(record: &PurchaseRecord, validation: &PurchaseValidation) -> String {
     format!(
         "El ticket no cierra: la suma de las líneas da {}, con descuentos de {} e impuestos de {} da {}, pero el total impreso es {} (diferencia de {}). \
-         Revisá si falta o sobra una línea (un producto anulado se marca con voided: true y su línea negativa no se manda), los descuentos y si los impuestos ya están incluidos en los precios; \
+         Revisá si falta o sobra una línea (un producto anulado se marca con voided: true y su línea negativa no se manda), los descuentos y si los impuestos ya están incluidos en los precios. \
+         Si la diferencia es un cargo impreso en el ticket que no es un producto (envío, costo de servicio, propina, redondeo), agregalo como una línea más con esa descripción y su importe; \
          no cambies el descuento solo para que cuadre.",
         record.subtotal_amount, record.discount_amount, record.tax_amount, validation.calculated_total, record.total_amount, validation.discrepancy
     )

@@ -390,6 +390,12 @@ fn the_tools_resolve_names_and_change_routines_sessions_and_workouts() {
     assert_eq!(summary["routines"][0]["days"], json!(["lunes", "jueves"]));
     let detail = read_tool("get_gym_routine", &json!({ "routine": "Pecho en casa" }), &data, &catalog, today, 0).expect("routine");
     assert_eq!(detail["exercises"][1]["sets"][1]["done"], json!(true));
+    // A summary of what is left and the routine as text.
+    assert!(detail["summary"]["setsDone"].as_u64().is_some_and(|done| done >= 1));
+    assert!(detail["summary"]["setsPending"].as_u64().is_some());
+    assert!(detail["text"].as_str().expect("text").starts_with("**Pecho en casa**"), "{}", detail["text"]);
+    assert!(detail["text"].as_str().expect("text").contains("\n1. "));
+    assert!(summary["todayStatus"]["status"].is_string());
 
     // Catálogo: crear con nombre y validar referencias.
     let created = tool_action("save_gym_exercise", &json!({ "name": "Remo con banda", "group": "espalda", "primaryMuscles": ["Dorsales"], "equipment": [] }), &data, &catalog, today).expect("create");

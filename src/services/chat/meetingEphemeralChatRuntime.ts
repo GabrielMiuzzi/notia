@@ -1,5 +1,5 @@
 import type { StoredChatMessage } from './chatDocumentStorage'
-import { startChatTurn } from './aiChatRuntime'
+import { startChatTurn, type ChatTurnHandlers } from './aiChatRuntime'
 import { loadSelectedAgentPromptFileName } from '../ai/agentPromptRuntime'
 import type { AiPreferences } from '../preferences/aiSettingsStorage'
 import type { NotiaLibrary } from '../../types/notia'
@@ -14,12 +14,14 @@ export interface MeetingEphemeralChatReplyInput {
   signal: AbortSignal
   onMessageDelta?: (delta: string) => void
   onAgentProgress?: (event: AgentProgressEvent) => void
+  /** Show the agent's questions, confirmations and plans in the chat's thread. */
+  prompts: Pick<ChatTurnHandlers, 'requestClarification' | 'requestConfirmation' | 'requestExecutionPlanApproval'>
 }
 
 /**
  * Asks about the live Meeting transcript. The backend composes the question
- * with the transcript and runs it without memory; the agent's questions are
- * answered with the native dialogs.
+ * with the transcript and runs it without memory; the agent's questions,
+ * confirmations and plans are answered in the chat's own thread.
  */
 export async function runMeetingEphemeralChatReply(
   input: MeetingEphemeralChatReplyInput,
@@ -35,16 +37,7 @@ export async function runMeetingEphemeralChatReply(
   }, {
     onMessageDelta: input.onMessageDelta,
     onAgentProgress: input.onAgentProgress,
-    requestClarification: async (question, signal) => {
-      if (signal.aborted) throw new DOMException('Consulta cancelada.', 'AbortError')
-      return window.prompt(question)?.trim() ?? ''
-    },
-    requestConfirmation: async (question, signal) => !signal.aborted && window.confirm(question),
-    requestExecutionPlanApproval: async (steps, signal) => ({
-      approved: !signal.aborted && window.confirm(
-        `Aprobar este plan de ejecución:\n${steps.map((step, index) => `${index + 1}. ${step.label}`).join('\n')}`,
-      ),
-    }),
+    ...input.prompts,
   })
   if (input.signal.aborted) turn.abort()
   input.signal.addEventListener('abort', turn.abort, { once: true })
