@@ -196,3 +196,48 @@ describe('useTabManager and the module tabs', () => {
     expect(sourceOf('A.md')).toBeUndefined()
   })
 })
+
+describe('useTabManager giving tabs to another window', () => {
+  afterEach(() => {
+    store.dispatch(resetTabs())
+    documents.writeLibraryDocument.mockReset()
+  })
+
+  it('saves the notes, closes the tabs and says how many are left', async () => {
+    openNote('A.md', 'Hola')
+    openNote('B.md', 'Otra')
+    store.dispatch(updateTabSource({ path: 'A.md', source: 'Hola mundo' }))
+    store.dispatch(activateSpecialTab('chat'))
+    documents.writeLibraryDocument.mockResolvedValue({ ok: true, revision: 'r2' })
+    const { result } = renderTabManager()
+
+    let answer: Awaited<ReturnType<typeof result.current.releaseTabsForMove>> | undefined
+    await act(async () => {
+      answer = await result.current.releaseTabsForMove(['A.md', '__workspace_chat__'])
+    })
+
+    expect(answer).toEqual({ ok: true, remaining: 1 })
+    expect(documents.writeLibraryDocument).toHaveBeenCalledExactlyOnceWith('lib', 'A.md', 'Hola mundo', {})
+    expect(store.getState().documents.openTabs.map((tab) => tab.document.path)).toEqual(['B.md'])
+    expect(store.getState().documents.specialTabs.chat).toBe(false)
+  })
+
+  it('keeps every tab when a note cannot be saved, without asking', async () => {
+    openNote('A.md', 'Hola')
+    openNote('B.md', 'Otra')
+    store.dispatch(updateTabSource({ path: 'B.md', source: 'Otra cosa' }))
+    documents.writeLibraryDocument.mockResolvedValue({ ok: false, error: 'Sin espacio' })
+    const confirmDiscard = vi.fn(async () => true)
+    const { result } = renderTabManager({ confirmDiscard })
+
+    let answer: Awaited<ReturnType<typeof result.current.releaseTabsForMove>> | undefined
+    await act(async () => {
+      answer = await result.current.releaseTabsForMove(['A.md', 'B.md'])
+    })
+
+    expect(answer?.ok).toBe(false)
+    expect(answer?.remaining).toBe(2)
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(store.getState().documents.openTabs.map((tab) => tab.document.path)).toEqual(['A.md', 'B.md'])
+  })
+})

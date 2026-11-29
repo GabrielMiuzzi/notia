@@ -10,6 +10,8 @@ export const selectIsSettingsOpen = (state: RootState) => state.ui.isSettingsOpe
 export const selectSettingsActiveSection = (state: RootState) => state.ui.settingsActiveSection
 export const selectIsLibraryManagerOpen = (state: RootState) => state.ui.isLibraryManagerOpen
 export const selectActiveModal = (state: RootState) => state.ui.activeModal
+export const selectWindowTabsMode = (state: RootState) => state.ui.windowTabsMode
+export const selectIsForeignTabDragActive = (state: RootState) => state.ui.isForeignTabDragActive
 
 export const selectActiveRailActionId = (state: RootState): string | null => {
   const path = state.documents.activeTabPath

@@ -37,6 +37,7 @@ import {
 } from '../../../types/views/fileDocument'
 import { getDirtyOpenTextDocumentPaths } from '../../../engines/documents/documentSaveEngine'
 import { flushPendingEditorChanges } from '../../../services/markdown/pendingEditorChanges'
+import type { WindowTabsReleaseAnswer } from '../../../services/window/windowTabsRuntime'
 
 interface OpenDocumentTab {
   document: OpenFileDocument
@@ -280,7 +281,14 @@ export function useTabManager({
     [clearPendingTextSaveByPath, persistTextDocumentSource],
   )
 
-  const closeTabByPath = useCallback(async (tabPath: string) => {
+  /**
+   * Closes a tab; false when it stays open. A note whose changes could not
+   * be saved asks the person (`confirm`) or stays (`keep`).
+   */
+  const closeTabByPath = useCallback(async (
+    tabPath: string,
+    { onUnsaved = 'confirm' }: { onUnsaved?: 'confirm' | 'keep' } = {},
+  ): Promise<boolean> => {
     if (
       tabPath === GRAPH_WORKSPACE_TAB_PATH
       || tabPath === CHAT_WORKSPACE_TAB_PATH
@@ -315,11 +323,11 @@ export function useTabManager({
         || (tabPath === HEALTH_WORKSPACE_TAB_PATH && !currentSpecialTabs.health)
         || (tabPath === GYM_WORKSPACE_TAB_PATH && !currentSpecialTabs.gym)
         || (tabPath === HOME_WORKSPACE_TAB_PATH && !currentSpecialTabs.home)
-      ) { return }
+      ) { return true }
 
       const currentTabs = buildWorkspaceTitleTabs(store.getState().documents.openTabs, currentSpecialTabs)
       const closingIndex = currentTabs.findIndex((tab) => tab.path === tabPath)
-      if (closingIndex < 0) { return }
+      if (closingIndex < 0) { return true }
 
       const nextSpecialTabs: OpenWorkspaceSpecialTabs = {
         graph: tabPath === GRAPH_WORKSPACE_TAB_PATH ? false : currentSpecialTabs.graph,
@@ -356,18 +364,21 @@ export function useTabManager({
       dispatch(setSpecialTabs(nextSpecialTabs))
       if (tabPath === COLDPASS_WORKSPACE_TAB_PATH) { resetColdPassSession() }
       dispatch(setActiveTabPath(nextActiveTabPath))
-      return
+      return true
     }
 
     const tabToClose = store.getState().documents.openTabs.find((tab) => tab.document.path === tabPath)
-    if (!tabToClose) { return }
+    if (!tabToClose) { return true }
     const canClose = await persistOpenTabBeforeClose(tabPath)
     // A note that cannot be saved never traps its tab: the person decides.
-    if (!canClose && !(await confirmDiscard(tabToClose.document.name, 'No se pudieron guardar los últimos cambios de esta nota.'))) { return }
+    if (!canClose) {
+      if (onUnsaved === 'keep') { return false }
+      if (!(await confirmDiscard(tabToClose.document.name, 'No se pudieron guardar los últimos cambios de esta nota.'))) { return false }
+    }
 
     const currentTabs = store.getState().documents.openTabs
     const closingIndex = currentTabs.findIndex((tab) => tab.document.path === tabPath)
-    if (closingIndex < 0) { return }
+    if (closingIndex < 0) { return true }
 
     const remainingDocumentTabs = currentTabs.filter((tab) => tab.document.path !== tabPath)
     const specialTabs = store.getState().documents.specialTabs
@@ -390,7 +401,28 @@ export function useTabManager({
     }
     dispatch(setOpenTabs(remainingDocumentTabs))
     dispatch(setActiveTabPath(nextActiveTabPath))
+    return true
   }, [confirmDiscard, dispatch, persistOpenTabBeforeClose, resetColdPassSession])
+
+  /**
+   * Gives tabs to another window (the host asked): every note is saved
+   * before any tab leaves, so a move that fails keeps them all here.
+   */
+  const releaseTabsForMove = useCallback(async (tabPaths: string[]): Promise<WindowTabsReleaseAnswer> => {
+    const countTabs = () => buildWorkspaceTitleTabs(store.getState().documents.openTabs, store.getState().documents.specialTabs).length
+    const unsaved = 'No se pudieron guardar los últimos cambios de la pestaña; sigue en esta ventana.'
+    for (const tabPath of tabPaths) {
+      if (!(await persistOpenTabBeforeClose(tabPath))) {
+        return { ok: false, remaining: countTabs(), error: unsaved }
+      }
+    }
+    for (const tabPath of tabPaths) {
+      if (!(await closeTabByPath(tabPath, { onUnsaved: 'keep' }))) {
+        return { ok: false, remaining: countTabs(), error: unsaved }
+      }
+    }
+    return { ok: true, remaining: countTabs() }
+  }, [closeTabByPath, persistOpenTabBeforeClose])
 
   const handleCloseTab = useCallback((tabPath: string) => { void closeTabByPath(tabPath) }, [closeTabByPath])
 
@@ -533,6 +565,7 @@ export function useTabManager({
 
   return {
     closeTabByPath,
+    releaseTabsForMove,
     handleCloseTab,
     handleCloseActiveTab,
     handleCycleToNextTab,

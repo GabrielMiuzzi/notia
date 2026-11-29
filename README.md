@@ -277,6 +277,17 @@ Desde el panel izquierdo (Explorador) podés:
 - En Android, podés elegir una carpeta mediante el selector del sistema (SAF) y refrescar manualmente o con intervalo configurable.
   - En Android, al tocar **Agregar nueva libreria**, el modal ignora los `pointerdown` táctiles del fondo y permanece abierto mientras se elige la carpeta, incluso si el WebView reporta el toque sobre el backdrop mientras el dedo sigue sobre el control. La URI `content://` entregada por SAF se conserva como ruta de la librería y al preparar `.notia/notiaConfig.json`, evitando convertirla en una URI inválida. La configuración inicial se crea directamente desde el permiso de la carpeta seleccionada en un solo comando nativo, sin depender de que el listado SAF ya muestre `.notia`; si un intento anterior dejó esa carpeta o el archivo de configuración, Notia los reutiliza sin borrar ni sobrescribir su contenido. Una entrada del mismo nombre pero de tipo incompatible se rechaza. El selector tiene un límite de espera de 60 segundos; si no responde, muestra un error recuperable y podés volver a intentarlo sin agregar una librería incompleta. Si el sistema no puede resolver o guardar la ruta SAF, muestra el error con el mayor detalle disponible y podés reintentar. Una selección válida cierra el modal solo después de configurar y agregar la librería correctamente. La X visible sigue cerrando el modal con touch; el backdrop también lo cierra cuando se usa mouse.
 
+### Pestañas en ventanas separadas (Windows y Linux)
+
+Las pestañas funcionan como las de un navegador:
+- **Separar**: arrastrá una pestaña fuera de la ventana y soltala; se abre en una ventana nueva. También podés tocar **Abrir la pestaña en una ventana nueva** (ícono de ventana, arriba a la derecha) para la pestaña activa.
+- **Unir**: arrastrá la pestaña de una ventana sobre la barra de pestañas de otra; la barra se resalta y, al soltar, la pestaña pasa ahí. En una ventana separada, **Unir a la ventana principal** lleva todas sus pestañas a la principal.
+- Antes de mover una nota, Notia guarda sus cambios. Si no se pueden guardar, la pestaña se queda donde estaba y aparece el motivo.
+- Las dos ventanas tienen que tener abierta la misma biblioteca para pasar pestañas entre ellas.
+- Una ventana separada que se queda sin pestañas se cierra. La ventana principal no: al cerrarla va a la bandeja, como siempre. **Salir** de la bandeja espera a que todas las ventanas guarden.
+- Al mover la pestaña de ColdPass, la bóveda se vuelve a bloquear y hay que abrirla de nuevo en la otra ventana.
+- En Linux con Wayland, la ventana nueva aparece donde la ubique el escritorio, no necesariamente bajo el puntero.
+
 ### Editor de Markdown
 
 El editor de Markdown utiliza una experiencia WYSIWYG (lo que ves es lo que obtenés) basada en Milkdown Crepe. Las respuestas del chat también renderizan fórmulas LaTeX con KaTeX, tanto en bloques `$$...$$` como en expresiones inline. Cada fórmula queda encuadrada y el botón con el ícono de ojo permite alternar entre el render y su código LaTeX.

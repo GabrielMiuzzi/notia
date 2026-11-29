@@ -19,6 +19,7 @@ import { useTextDocumentAutosave } from './hooks/useTextDocumentAutosave'
 import { useColdPassSession } from './hooks/useColdPassSession'
 import { useLibraryTreeSync } from './hooks/useLibraryTreeSync'
 import { useTabManager } from './hooks/useTabManager'
+import { useWindowTabs } from './hooks/useWindowTabs'
 import { useDocumentOpener } from './hooks/useDocumentOpener'
 import { useToolbarActions } from './hooks/useToolbarActions'
 import { useFileTreeActions } from './hooks/useFileTreeActions'
@@ -391,6 +392,20 @@ function NotiaMenuComponent() {
       }
     })()
   }, [persistDirtyTextDocuments])
+  const handleCloseWindow = useCallback(() => { handleWindowAction('close') }, [handleWindowAction])
+  const {
+    tabDragStart: handleTabDragStart,
+    tabDragEnd: handleTabDragEnd,
+    tabDrop: handleTabDrop,
+    detachActiveTab: handleDetachActiveTab,
+    mergeWithMainWindow: handleMergeWithMainWindow,
+  } = useWindowTabs({
+    enabled: !isAndroidRuntime && hasHostWindow(),
+    activeLibraryId,
+    openFile: handleOpenFile,
+    releaseTabsForMove: tabManager.releaseTabsForMove,
+    closeWindow: handleCloseWindow,
+  })
   const handleOpenLibraryManager = useCallback(() => { dispatch(setLibraryManagerOpen(true)) }, [dispatch])
   const handleOpenSettings = useCallback(() => { dispatch(setSettingsOpen(true)) }, [dispatch])
   const handleChatWorkspaceTreeChanged = useCallback((pathHint?: string) => {
@@ -553,6 +568,11 @@ function NotiaMenuComponent() {
     textDocumentChange: handleTextDocumentChange,
     chatWorkspaceTreeChanged: handleChatWorkspaceTreeChanged,
     windowAction: handleWindowAction,
+    tabDragStart: handleTabDragStart,
+    tabDragEnd: handleTabDragEnd,
+    tabDrop: handleTabDrop,
+    detachActiveTab: handleDetachActiveTab,
+    mergeWithMainWindow: handleMergeWithMainWindow,
     coldPassOpenCredentialModal: handleOpenColdPassCredentialModal,
     coldPassImportVault: handleImportColdPassVault,
     coldPassEditCredential: handleEditColdPassCredential,
@@ -586,6 +606,11 @@ function NotiaMenuComponent() {
     handleTextDocumentChange,
     handleChatWorkspaceTreeChanged,
     handleWindowAction,
+    handleTabDragStart,
+    handleTabDragEnd,
+    handleTabDrop,
+    handleDetachActiveTab,
+    handleMergeWithMainWindow,
     handleOpenColdPassCredentialModal,
     handleImportColdPassVault,
     handleEditColdPassCredential,

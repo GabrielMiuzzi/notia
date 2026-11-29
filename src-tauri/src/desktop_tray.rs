@@ -4,7 +4,7 @@ use tauri::{
     AppHandle, Emitter, Manager, Runtime, WindowEvent,
 };
 
-const MAIN_WINDOW_LABEL: &str = "main";
+use crate::window_tabs::MAIN_WINDOW_LABEL;
 const OPEN_MENU_ID: &str = "tray-open";
 const EXIT_MENU_ID: &str = "tray-exit";
 
@@ -33,6 +33,11 @@ fn request_application_exit<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
 
+    // Every window (the secondary ones too) saves before the app exits.
+    if crate::desktop_windows::begin_exit(app) {
+        app.exit(0);
+        return;
+    }
     if let Err(error) = window.emit("notia:request-app-exit", ()) {
         log::error!("[notia:tray] failed to request frontend exit: {error}");
     }
@@ -81,6 +86,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
         })
         .on_window_event(|window, event| {
             if window.label() != MAIN_WINDOW_LABEL {
+                crate::desktop_windows::on_window_event(window, event);
                 return;
             }
 

@@ -1,8 +1,8 @@
 //! Tauri host of Notia. The application lives in `notia-app`; this crate only
 //! builds it with the paths and platform ports of the window, forwards the
 //! single `app_invoke` command of the WebView to its registry, and keeps what belongs to the
-//! window itself (controls, dragging, exit, Windows and Linux tray) and the native
-//! Android plugins.
+//! window itself (controls, dragging, exit, Windows and Linux tray, tabs moving
+//! between windows in `desktop_windows`) and the native Android plugins.
 
 use std::sync::Arc;
 
@@ -77,9 +77,8 @@ fn window_control(window: tauri::Window, payload: WindowControlPayload) {
             let is_fullscreen = window.is_fullscreen().unwrap_or(false);
             let _ = window.set_fullscreen(!is_fullscreen);
         }
-        "close" => {
-            let _ = window.close();
-        }
+        // The interface already saved: a secondary window closes for good.
+        "close" => crate::desktop_windows::close_after_save(&window),
         _ => {}
     }
 }
@@ -212,9 +211,11 @@ async fn window_pick(app: tauri::AppHandle, kind: String, title: Option<String>,
     }
 }
 
+/// This window saved to exit; with several windows the app exits once the
+/// last one did (`desktop_windows::confirm_exit`).
 #[tauri::command]
-fn exit_application(app: tauri::AppHandle) {
-    app.exit(0);
+fn exit_application(app: tauri::AppHandle, window: tauri::Window) {
+    crate::desktop_windows::confirm_exit(&app, window.label());
 }
 
 #[tauri::command]
@@ -547,7 +548,8 @@ pub fn run() {
     // that the data folder is in use.
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(host_plugin());
+        .plugin(host_plugin())
+        .manage(crate::desktop_windows::WindowsState::default());
     for hook in notia_app::startup_hooks() {
         builder = builder.plugin(startup_plugin(hook));
     }
@@ -565,6 +567,16 @@ pub fn run() {
         exit_application,
         start_window_dragging,
         start_window_dragging_with_restore,
+        crate::desktop_windows::window_tabs_state,
+        crate::desktop_windows::window_tabs_seed_opened,
+        crate::desktop_windows::window_tabs_library,
+        crate::desktop_windows::window_tab_drag_start,
+        crate::desktop_windows::window_tab_drop,
+        crate::desktop_windows::window_tab_drag_end,
+        crate::desktop_windows::window_tab_detach,
+        crate::desktop_windows::window_tabs_merge,
+        crate::desktop_windows::window_tabs_released,
+        crate::desktop_windows::window_tabs_emptied,
     ];
 
     builder

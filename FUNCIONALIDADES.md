@@ -3,6 +3,7 @@
 - Gestión de bibliotecas locales de documentos.
 - Explorador de archivos y carpetas con búsqueda integrada, guías de nivel y atajos `Ctrl + N` (nueva nota) y `Ctrl + O` (buscar archivo).
 - Contexto por carpeta desde el menú contextual del explorador, visible junto al nombre de la carpeta: las notas de la carpeta y sus subcarpetas (existentes, creadas o movidas ahí) lo toman obligatoriamente.
+- Pestañas que se separan en ventanas nuevas y se unen a otra ventana arrastrándolas, como en un navegador, o con los botones de la barra de título (Windows y Linux).
 - Editor enriquecido de archivos Markdown, con aviso de conflicto al guardar una nota que el agente modificó.
 - Bloques Markdown, gráficos, imágenes y otros bloques compatibles dentro de celdas de tablas, con selector, selección, eliminación y arrastre entre posiciones o celdas.
 - Propiedades y frontmatter editables en notas Markdown: panel plegable con resumen, valores por tipo (contexto, fechas, casillas, etiquetas y enlaces a notas con buscador y creación de la nota) y alta de propiedades eligiendo su tipo.

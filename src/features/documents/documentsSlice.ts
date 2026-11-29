@@ -22,6 +22,25 @@ const HOME_WORKSPACE_TAB_PATH = '__workspace_home__'
 
 export { GRAPH_WORKSPACE_TAB_PATH, CHAT_WORKSPACE_TAB_PATH, TASK_MANAGER_WORKSPACE_TAB_PATH, COLDPASS_WORKSPACE_TAB_PATH, MEETING_WORKSPACE_TAB_PATH, FINANCE_WORKSPACE_TAB_PATH, AGENDA_WORKSPACE_TAB_PATH, ROUTINE_WORKSPACE_TAB_PATH, AI_ACTIONS_WORKSPACE_TAB_PATH, AI_TASKS_WORKSPACE_TAB_PATH, WORKFLOWS_WORKSPACE_TAB_PATH, RECIPES_WORKSPACE_TAB_PATH, HEALTH_WORKSPACE_TAB_PATH, GYM_WORKSPACE_TAB_PATH, HOME_WORKSPACE_TAB_PATH }
 
+/** Path of each workspace view's tab. */
+export const WORKSPACE_TAB_PATHS: Record<keyof OpenWorkspaceSpecialTabs, string> = {
+  graph: GRAPH_WORKSPACE_TAB_PATH,
+  chat: CHAT_WORKSPACE_TAB_PATH,
+  taskManager: TASK_MANAGER_WORKSPACE_TAB_PATH,
+  coldPass: COLDPASS_WORKSPACE_TAB_PATH,
+  meeting: MEETING_WORKSPACE_TAB_PATH,
+  finance: FINANCE_WORKSPACE_TAB_PATH,
+  agenda: AGENDA_WORKSPACE_TAB_PATH,
+  routine: ROUTINE_WORKSPACE_TAB_PATH,
+  aiActions: AI_ACTIONS_WORKSPACE_TAB_PATH,
+  aiTasks: AI_TASKS_WORKSPACE_TAB_PATH,
+  workflows: WORKFLOWS_WORKSPACE_TAB_PATH,
+  recipes: RECIPES_WORKSPACE_TAB_PATH,
+  health: HEALTH_WORKSPACE_TAB_PATH,
+  gym: GYM_WORKSPACE_TAB_PATH,
+  home: HOME_WORKSPACE_TAB_PATH,
+}
+
 const initialState: DocumentsState = {
   openTabs: [],
   activeTabPath: null,
@@ -120,24 +139,7 @@ const documentsSlice = createSlice({
     },
     activateSpecialTab(state, action: PayloadAction<keyof OpenWorkspaceSpecialTabs>) {
       state.specialTabs[action.payload] = true
-      const pathMap: Record<keyof OpenWorkspaceSpecialTabs, string> = {
-        graph: GRAPH_WORKSPACE_TAB_PATH,
-        chat: CHAT_WORKSPACE_TAB_PATH,
-        taskManager: TASK_MANAGER_WORKSPACE_TAB_PATH,
-        coldPass: COLDPASS_WORKSPACE_TAB_PATH,
-        meeting: MEETING_WORKSPACE_TAB_PATH,
-        finance: FINANCE_WORKSPACE_TAB_PATH,
-        agenda: AGENDA_WORKSPACE_TAB_PATH,
-        routine: ROUTINE_WORKSPACE_TAB_PATH,
-        aiActions: AI_ACTIONS_WORKSPACE_TAB_PATH,
-        aiTasks: AI_TASKS_WORKSPACE_TAB_PATH,
-        workflows: WORKFLOWS_WORKSPACE_TAB_PATH,
-        recipes: RECIPES_WORKSPACE_TAB_PATH,
-        health: HEALTH_WORKSPACE_TAB_PATH,
-        gym: GYM_WORKSPACE_TAB_PATH,
-        home: HOME_WORKSPACE_TAB_PATH,
-      }
-      state.activeTabPath = pathMap[action.payload]
+      state.activeTabPath = WORKSPACE_TAB_PATHS[action.payload]
     },
     deactivateSpecialTab(state, action: PayloadAction<keyof OpenWorkspaceSpecialTabs>) {
       state.specialTabs[action.payload] = false
