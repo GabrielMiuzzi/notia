@@ -1071,8 +1071,8 @@ fn send(app: &AppHandle, payload: ChatSendPayload) -> Result<ChatTurnOutcome, Ba
 
 /// A question of a published Task Manager: what its guest wrote and the
 /// conversation so far, which only the page keeps.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) struct PublishedTurn {
     pub library_id: String,
     pub library_user_id: String,
@@ -1085,8 +1085,8 @@ pub(crate) struct PublishedTurn {
 /// Runs a published turn: the Task Manager agent without memory, over the
 /// published boards, as the session's library user. Its events, questions
 /// and messages go to `forward`; nothing is saved.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn run_published_turn(app: &AppHandle, turn: PublishedTurn, forward: TurnForward) -> Result<ChatTurnOutcome, BackendError> {
     let payload = ChatSendPayload {
         library_id: turn.library_id,
@@ -1110,8 +1110,8 @@ pub(crate) fn run_published_turn(app: &AppHandle, turn: PublishedTurn, forward: 
 }
 
 /// The library user a published turn runs for, while it runs.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn published_turn_user(app: &AppHandle, request_id: &str) -> Option<String> {
     let state = app.state::<AiChatState>();
     let turns = state.turns.lock().ok()?;
@@ -1122,15 +1122,15 @@ pub(crate) fn published_turn_user(app: &AppHandle, request_id: &str) -> Option<S
 }
 
 /// Answers the question a published turn waits on.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn answer_published_turn(app: &AppHandle, request_id: &str, answer: InteractionAnswer) -> Result<(), BackendError> {
     answer_turn(&app.state::<AiChatState>(), request_id, answer)
 }
 
 /// Cancels a published turn: the question it waits on, or the running agent.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn cancel_published_turn(app: &AppHandle, request_id: &str) -> Result<(), BackendError> {
     cancel_turn(app, request_id, false)
 }

@@ -169,7 +169,7 @@ interface BackendTransport {
 - **Cuándo se lee el transporte:** algunos módulos lo leen al cargarse (el hook de dictado y el riel sin Meeting). Por eso `App` se carga después de instalarlo.
 - **Rechazos de `call`:** el error del backend llega tal cual (objeto `{ code, message, … }` o texto), en los tres transportes. Los fallos del transporte (sin conexión, sesión vencida, 403, 429) llegan como `Error` con mensaje en español.
 - **`supports`:** solo oculta o deshabilita lo que el backend no ofrece. La autoridad sigue en Rust.
-- **`platform`:** decide funciones del backend (Backups y Publicar en Windows; sin Telegram en Android). El diseño de teléfono o escritorio sale de `getRuntimeDevice()`.
+- **`platform`:** decide funciones del backend (Backups en Windows; Publicar en Windows y Linux; sin Telegram en Android). El diseño de teléfono o escritorio sale de `getRuntimeDevice()`.
 - **Regla de ESLint** (`no-restricted-imports`, nivel `error`): prohíbe `@tauri-apps/*` fuera de `src/services/transport/` y `src/services/window/`.
 
 | Transporte | `call` | `subscribe` | `fileUrl` | `supports` |
@@ -324,7 +324,8 @@ Llegan por `subscribeBackend`: en la ventana por el `emit` de Tauri y en el nave
 | Voz local y Meeting | Sí | Sí | No expuesto | No expuesto | No |
 | Dictado remoto | — | — | Sí | No disponible (sin reconocedor) | Captura en el navegador |
 | Telegram | Worker Rust | Worker Rust (se configura desde otro dispositivo) | Worker Rust | Worker Rust (sin transcripción de audios) | Por el servidor |
-| Backups y publicación | Sí | No | Sí | No (código de Windows) | Por el servidor Windows |
+| Backups | Sí | No | Sí | No (código de Windows) | Por el servidor Windows |
+| Publicación y espacios públicos | Sí | No | Sí | Sí | Por el servidor Windows o Linux |
 | Bluetooth ColdPass | Sí (feature `bluetooth`) | No | No expuesto | No compilado | No |
 | Bandeja y controles de ventana | Sí | No | No | No | No |
 
@@ -369,9 +370,249 @@ Estado al cierre de los pendientes de la separación:
 ### Límites y trabajo pendiente
 
 - **Pruebas manuales:** falta probar en Android real y en Chrome y Firefox, de escritorio y de teléfono. La interfaz remota se probó con Edge sin ventana contra servidores Windows y Linux.
-- **Publicación y backups:** siguen siendo solo de Windows.
+- **Backups:** siguen siendo solo de Windows. La publicación y los espacios públicos corren en Windows y Linux desde 2026-12-02.
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
+
+## Estado sincronizado de esta iteración: alto del editor de la wiki
+
+**Problema.** En modo edición no se llegaba a ver la parte de abajo de la página. `.ps-owner-editor` medía `100dvh - encabezado - 168px`, pero lo que tiene encima es más alto que 168 px: el margen superior de `.ps-main`, la barra de edición, la ruta y, desde el Merge, el aviso «Cambios sin publicar». En el teléfono, además, la barra ocupa dos filas. El borde inferior del editor quedaba debajo de la ventana.
+
+**Cambio** (solo CSS, `publicSpace.css`):
+- `.ps-main[data-editing]` es una columna flex con el alto exacto de la ventana bajo el encabezado (`100dvh - --ps-header-height`).
+- La barra, el aviso y la ruta toman lo que necesitan, con 12 px de separación.
+- El editor ocupa el resto (`flex: 1`) y se desplaza por dentro, así que su final siempre queda a la vista.
+- Con una ventana demasiado baja, el editor conserva 320 px y se desplaza la página.
+
+**Validaciones.**
+- Captura con Chrome (playwright-core) sobre `dist/`, con un servidor de prueba que imita `/api/*` y una página publicada de 80 párrafos con cambios pendientes. A 1440×900 y a 390×780, el editor termina dentro de la ventana (884 de 900 y 764 de 780), el documento no se desplaza y la última línea queda visible al bajar dentro del editor.
+- `npx vitest run src/modules/public-space`: 18 aprobados.
+- Pendiente: probarlo en la wiki real y en Windows.
+
+## Estado sincronizado de esta iteración: Recordarme en el login de la wiki
+
+**Qué cambia.** El diálogo «Iniciar sesión para editar» de la wiki tiene la casilla **Recordarme en esta computadora**. Las sesiones del Owner ya no viven solo en memoria: sobreviven a cerrar Notia.
+
+**Dónde vive.** `app/src/public_spaces/sessions.rs` (solo Windows y Linux, como `owner.rs`). `owner.rs` delega `sign_in`, `is_signed_in`, `sign_out` y `forget_sessions_outside` en ese módulo. `PublicSpacesState.owner_sessions` es ahora un `Mutex<sessions::OwnerSessions>` que lee el archivo la primera vez que se necesita.
+
+**Persistencia.** `app_data_dir/public-spaces/owner-sessions.json`, con permisos 0600 en Unix, escrito en un `.tmp` y movido.
+- `sessions`: por **SHA-256 del token**, `{spaceId, expiresAt}` en milisegundos de época. El archivo no guarda el token: copiarlo no abre una sesión.
+- `usernames`: por `libraryId`, el usuario que el Owner pidió recordar. Nunca la contraseña; esa queda en el gestor de contraseñas del navegador (los campos tienen `name` y `autocomplete`).
+- Cada acceso descarta las sesiones vencidas y reescribe el archivo solo si cambió. Hasta 16 sesiones; si no hay lugar, sale la que vence antes.
+- Si el archivo no se puede escribir, la sesión sigue en memoria y solo se pierde al reiniciar.
+
+**Reglas.**
+- Con `remember: true`: la sesión dura 30 días y la cookie lleva `Max-Age=2592000`, así que también sobrevive a cerrar el navegador. Se guarda el usuario (recortado) de esa biblioteca.
+- Con `remember: false`: la sesión dura 12 h y la cookie no tiene `Max-Age`, así que el navegador la olvida al cerrarse. Se olvida el usuario recordado de esa biblioteca.
+- «Cerrar sesión» termina la sesión pero conserva el usuario recordado.
+- `GET /api/owner/session` devuelve `username` solo a una llamada `local` sin sesión; desde otro equipo es `null`.
+- El diálogo rellena el usuario, marca la casilla si había uno recordado y pone el foco en la contraseña.
+
+**Interfaz.** `.ps-check` en `publicSpace.css`: casilla de 20 px dentro de una fila de 44 px, con foco visible y `accent-color` del token de acento.
+
+**Validaciones.**
+- `cargo test -p notia-app --lib public_spaces`: 10 aprobados. Pruebas nuevas:
+  - `a_session_outlives_notia_and_remember_keeps_the_username`: simula el reinicio con `sessions::forget_loaded`, comprueba que el archivo no tiene ni el token ni la contraseña, y que entrar sin «Recordarme» olvida el usuario.
+  - `a_remembered_session_outlives_the_browser`: la cookie con y sin `Max-Age`.
+- `cargo clippy -p notia-app --lib --tests`: sin advertencias en `public_spaces/`.
+- `npx vitest run src/modules/public-space`: 18 aprobados. Prueba nueva: `fills the remembered username and asks to keep remembering it`.
+- `npx tsc --noEmit` y `npx eslint src/modules/public-space`: sin errores.
+- `dist/` regenerado; el `tauri dev` en ejecución ya corre el backend nuevo.
+- Pendiente: prueba manual en el navegador (entrar con y sin la casilla, cerrar el navegador, reiniciar Notia) y compilar en Windows.
+
+## Estado sincronizado de esta iteración: cambios sin publicar y Merge en la wiki
+
+**Pedido.** Cuando el Owner modifica desde la wiki una página publicada, lo que agrega no se ve en la versión publicada hasta que toca **Merge**. Mientras tanto se muestra una advertencia, y los cambios quedan guardados aunque se salga de la wiki o se cierre Notia.
+
+**Diseño.** Una página publicada tiene, además de su nota, una **versión pendiente**: una copia con los cambios del Owner que los lectores no ven. La nota de la biblioteca sigue siendo lo publicado, así que el sitio del lector, la búsqueda y Notia no cambian hasta el Merge. Rust decide en cada guardado adónde va el texto; la interfaz solo muestra lo que el servidor responde.
+
+**Dónde se guarda** (`app/src/public_spaces/pending.rs`, solo escritorio).
+- Hay un JSON por página en la carpeta de datos de la app: `public-spaces/pending/<sha256(biblioteca + ruta en minúsculas)>.json`, con `{libraryId, path, baseRevision, content}`. El nombre del archivo no revela la ruta.
+- Se escribe en un `.tmp` y después se mueve, así un cierre en medio de la escritura deja la versión anterior o la nueva, nunca media. En Unix tiene permisos `0600`.
+- Está en la computadora y no en la biblioteca: la wiki se edita solo desde esta PC y el texto sin publicar no se sincroniza a otros dispositivos.
+- `baseRevision` es la revisión de la nota cuando se guardó el primer cambio pendiente.
+
+**Reglas** (`app/src/public_spaces/owner.rs`; las funciones puras están en `backend-core/src/public_spaces/editing.rs`: `pending_revision`, `changed_links`, `LINK_PROPERTIES`).
+- **Guardar** (`POST save`):
+  - Un **borrador** sin versión pendiente se guarda en su nota, como antes.
+  - Una **página publicada** o una que ya tiene versión pendiente guarda en la versión pendiente. La revisión de esa versión es `pending-<sha256 del texto>`, y el editor la manda como `expectedRevision`; si no coincide, la respuesta es 409.
+  - Si el texto vuelve a ser igual a la nota, la versión pendiente se borra y la respuesta es `pending: false`.
+- **Abrir** (`GET document`): devuelve la versión pendiente si existe (`pending: true`, con su revisión) y si no la nota. Además indica `published`.
+- **Vista del Owner** (`/api/page`): el servidor pasa el texto pendiente a `Site::page_view_with`, que lo dibuja en lugar del de la nota y agrega `pending: true`. Con un sitio de lector, `page_view_with` ignora el texto. El índice y los títulos siguen siendo los de la nota.
+- **Merge** (`POST merge`):
+  - Si la nota cambió desde `baseRevision` (alguien la editó en Notia), responde 409 con el aviso. Con `force: true` la reemplaza igual.
+  - Exige que la versión conserve `#Publico`.
+  - Escribe la nota con la revisión actual y borra la versión pendiente.
+  - Aplica a los vecinos los `nextPage`/`previousPage` que la versión cambió (`changed_links` compara las páginas a las que apuntan, no el texto, y `page_links::sync_page_link` hace la actualización). Si un enlace cerraría un ciclo, vuelve al valor publicado y el problema llega como `warning`.
+  - Al final hace `refresh`, para que los lectores vean el cambio en el próximo pedido.
+- **Descartar** (`POST discard`): borra la versión pendiente y devuelve la página como la ven los lectores.
+- **Cambios de la propia wiki** sobre una página que tiene versión pendiente:
+  - Son la página siguiente, eliminar un vecino y publicar o despublicar (`set_link`, `publish` y la sincronización del Merge).
+  - Se aplican a la nota y también a la versión pendiente (`follow_change`, `follow_note` y `pending::follow_property`), así un Merge posterior no los deshace.
+  - Si la versión estaba basada en la revisión anterior de la nota, pasa a basarse en la nueva (`rebase`). Así el Merge no confunde un cambio de la wiki con una edición hecha en Notia.
+  - Despublicar no aplica los cambios pendientes: siguen pendientes, con `publicado: false`.
+- **Enlaces que se editan en las propiedades** de una página que guarda aparte: `invoke backend_sync_page_link` no toca las otras notas. Responde `{currentValue, changed: false}` y la actualización de los vecinos espera al Merge, para que los lectores no vean un «Anterior» nuevo antes de tiempo.
+- **Eliminar** una página borra también su versión pendiente.
+
+**Interfaz.**
+- `OwnerPageEditor` avisa `onPendingChange` en tres momentos: al abrir, después de cada guardado y, en una página publicada, apenas se escribe. Así la advertencia aparece enseguida, y el servidor la confirma o la quita.
+- `PublicSpaceApp` muestra debajo de la barra el aviso ámbar (`.ps-pending`, con `--ps-warning`): «Cambios sin publicar. Quedan guardados en esta computadora. Los lectores siguen viendo la versión publicada hasta que toques Merge.» Tiene dos botones, **Descartar cambios** y **Merge**.
+- **Merge** guarda primero lo que tiene el editor. Si recibe 409, pregunta «La página cambió en Notia» con **Reemplazar y publicar**. Al terminar, abre de nuevo el editor y el sitio.
+- **Descartar** pide confirmación.
+- `ConfirmDialog` suma `busyLabel` y `tone`.
+
+**Límites.**
+- La versión pendiente se identifica por la ruta. Si la nota se renombra o se mueve en Notia, los cambios pendientes quedan huérfanos en la carpeta de datos y la wiki ya no los muestra.
+- El índice y la búsqueda del Owner muestran el título publicado hasta el Merge.
+- Los cambios pendientes son de esta computadora: no viajan con la biblioteca.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib -- public_spaces`: 42 aprobados. Pruebas nuevas:
+  - `a_pending_version_names_its_content`
+  - `only_links_to_another_page_count_as_changed`
+  - en `the_owner_sees_drafts_and_readers_step_over_them`, la versión pendiente solo para el Owner
+- `cargo test -p notia-app --lib -- public_spaces`: 8 aprobados.
+  - `changes_to_a_published_page_wait_for_merge`: la nota y el lector no cambian; el Owner ve la versión pendiente; la versión sigue al volver a abrir y está en la carpeta de datos; una revisión vieja da 409; volver al texto publicado la borra; una página siguiente agregada se refleja en la versión pendiente sin causar conflicto en el Merge; el Merge la publica.
+  - `a_merge_asks_before_replacing_a_note_changed_in_notia_and_discard_forgets`
+  - `a_link_changed_in_a_published_page_reaches_its_neighbours_at_merge`
+  - `a_page_added_after_another_is_a_draft_until_published` se ajustó: guarda directo mientras la página es borrador.
+- `cargo test -p notia-app --lib` completo: 593 aprobados. En la corrida anterior falló una vez `telegram_service::tests::endpoint_accepts_standard_bot_token_shape`. Pasa sola y en la corrida siguiente; es intermitente porque `endpoint` depende de `api_base()`. No tiene relación con este cambio.
+- `cargo clippy -p notia-app --lib`: sin advertencias en estos archivos.
+- `npx tsc -p tsconfig.app.json --noEmit` y ESLint de `src/modules/public-space`: sin errores.
+- Vitest de `src/modules/public-space`: 17 aprobados, con dos pruebas nuevas:
+  - el aviso al escribir; Merge con conflicto y «Reemplazar y publicar»
+  - abrir una página con cambios pendientes y descartarlos
+- `npm run build -- --minify=false`: sin errores. `dist/` quedó regenerado para el `tauri dev` en curso.
+
+**Pendiente.**
+- Probar a mano: editar una página publicada, comprobar desde otra pestaña sin sesión que no cambia, cerrar Notia y volver a abrir, Merge, Descartar, y Merge después de editar la nota en Notia.
+- Compilar en Windows.
+
+## Estado sincronizado de esta iteración: edición de la wiki por el Owner
+
+**Pedido.** La wiki (espacio público) tiene un inicio de sesión en el que solo entra el Owner de la biblioteca. Con la sesión iniciada, el Owner hace lo mismo que en GitBook: crea páginas, grupos (separaciones del índice) y carpetas; agrega la página siguiente; edita con el mismo editor Milkdown de Notia; y publica o despublica. Las páginas sin publicar solo las ve el Owner y su título se muestra en otro color. Decisiones de la persona usuaria: el inicio de sesión y la edición se aceptan **solo desde la computadora que corre Notia**, porque el sitio sigue en HTTP; y una página nueva **nace sin publicar** (`publicado: false`).
+
+**Seguridad** (`app/src/public_spaces/server.rs`, `owner.rs`). Rust revisa cada solicitud y decide quién es el que llama (`Caller { local, owner }`):
+- **`local`** exige dos cosas: que la conexión llegue por loopback y que el `Host` sea `127.0.0.1`, `localhost` o `[::1]` con el puerto del espacio. Revisar el `Host` corta el DNS rebinding. Desde otro equipo, `/api/owner/session` responde `available: false`, el resto de `/api/owner/*` responde 403 y el sitio queda igual al de un lector.
+- **`owner`** exige `local` y además la cookie `notia_wiki_<puerto>` de una sesión vigente de ese espacio. La cookie es `HttpOnly`, `SameSite=Strict`, con `Path=/`, y lleva un token aleatorio de 32 bytes en hexadecimal. Las sesiones terminan cuando el espacio se despublica o se borra (`forget_sessions_outside` en `reconfigure`). Desde 2026-12-03 sobreviven a un reinicio de Notia: ver «Recordarme en el login de la wiki».
+- **Inicio de sesión:** `library_users::authenticate_library_user` sobre la biblioteca del espacio. Solo pasa `OWNER_USER_ID` (`user-owner`); otra cuenta válida recibe 403 «Solo el Owner de la biblioteca edita la wiki.». Hay 10 intentos por minuto por espacio. La contraseña no sale del equipo, porque solo se acepta por loopback; por eso el sitio no necesita TLS.
+- **Cambios (POST):** exigen `Content-Type: application/json` y, si viene `Origin`, que sea `http://<loopback>:<puerto>`. Una página de otro origen no puede mandar JSON sin preflight, y el servidor no responde preflights.
+- **Tamaño:** por loopback se aceptan hasta 2 MB + 64 KB por solicitud (la página va entera al guardar); desde la red sigue el límite de 16 KB.
+- **CSP:** al Owner se le sirve `public-space.html` con la CSP de la interfaz headless (`'unsafe-eval'`, `'wasm-unsafe-eval'`, `blob:`), que el editor necesita. El lector conserva la CSP estricta. Las dos respuestas llevan `Cache-Control: no-store`.
+
+**Contratos** (`/api/owner/*`, JSON; los errores llevan `{error}` con el código HTTP de `BackendError`):
+
+| Ruta | Entrada | Salida |
+|---|---|---|
+| `GET session` | — | `{available, owner, username}`; `username` es el recordado, solo para `local` sin sesión (si no, `null`) |
+| `POST login` | `{username, password, remember}` | `{owner: true}` + cookie (con `Max-Age` de 30 días si `remember`, de sesión del navegador si no); 401 credenciales, 403 otra cuenta, 429 demasiados intentos |
+| `POST logout` | `{}` | `{owner: false}` + cookie vencida |
+| `GET document?path=` | ruta lógica `.md` | `{path, content, revision, pending, published}` (desde 2026-12-03, ver «cambios sin publicar y Merge») |
+| `POST save` | `{path, content, expectedRevision}` | `{revision, pending}`; 409 si la página cambió en otro lado |
+| `POST publish` | `{path, published}` | `{path, content, revision, pending, published, draft}` |
+| `POST merge` | `{path, force?}` | `{path, content, revision, pending: false, warning}`; 409 si la nota cambió en Notia y no hay `force` |
+| `POST discard` | `{path}` | `{path, content, revision, pending: false, published}` |
+| `POST create` | `{kind: page\|group\|folder, folder, title, after?}` | `{path, url}` |
+| `POST delete` | `{path}` | `{ok: true}` |
+| `POST invoke` | `{command, args}` | lo que devuelve el comando |
+
+- **Rutas:** toda ruta debe ser una nota `.md` dentro de los elementos del espacio (`editing::is_editable_page`) y tener `#Publico` (`is_public_note`). `save` rechaza un contenido que quite `#Publico`, porque la página saldría del espacio. Las escrituras usan `library_session::library_write_document` con revisión esperada, como el editor de la app.
+- **`invoke`** solo deja pasar los dos comandos que el editor pide al backend, siempre sobre una página del espacio: `markdown_blocks_resolve` (resuelto con `gitbook_blocks::resolve_logical`, que devuelve rutas lógicas) y `backend_sync_page_link` (`page_links::sync_page_link`). Cualquier otro responde `Unsupported`.
+
+**Reglas** (`backend-core/src/public_spaces/editing.rs`, `markdown_editing::with_property`):
+- **Página nueva** (`new_page_source`): `createdAt`, `nextPage: N/A`, `previousPage: N/A`, `contexto: "#Publico"`, `publicado: false` y `# Título`. El nombre del archivo sale del título (`entry_name`: los separadores y los caracteres prohibidos en Windows pasan a `-`, se quitan los puntos iniciales y se permiten hasta 120 caracteres). Un nombre que ya existe es un conflicto. Si la carpeta impone otro contexto, la página se borra y el pedido se rechaza.
+- **Página siguiente** (`after`): la nueva queda entre P y su siguiente Q. P.next = N, N.prev = P, N.next = Q y Q.prev = N (Q solo cambia si apuntaba a P).
+- **Grupo:** una subcarpeta directa de una carpeta del espacio (`is_space_folder`). **Carpeta:** una subcarpeta en cualquier nivel dentro de ellas (`is_creatable_folder`). Los dos se crean con una primera página sin publicar, «Nueva página», porque el índice lista las carpetas por sus notas. Una carpeta que ya tiene archivos es un conflicto.
+- **Eliminar:** antes de borrar la nota, une su página anterior con la siguiente.
+- **Publicar:** cambia solo la propiedad `publicado` con `with_property`, que reemplaza o agrega la clave de primer nivel del frontmatter.
+- **Índice al día:** después de crear o borrar, `refresh` reindexa la biblioteca, programa la reconstrucción de enlaces y descarta las instantáneas del espacio (`forget_snapshots`), así el próximo pedido ya muestra el cambio.
+
+**Lo que ve cada uno** (`site.rs`). `Site::build_for(…, Audience)`:
+- `Reader`, el de siempre: los borradores no están en el índice, la búsqueda ni los enlaces, y las cadenas `nextPage` los saltean (hasta 64 seguidos). Así «Siguiente» pasa a la próxima página publicada.
+- `Owner`: incluye los borradores. Agrega `roots` (las carpetas del espacio) a `/api/space`, `draft` y `folder` a grupos y entradas, y `path`, `draft` y `folder` a `/api/page`.
+- `Snapshot` arma el sitio del Owner a pedido (`OnceLock`), con las mismas páginas.
+
+**Interfaz** (`modules/public-space/`):
+- **`PublicSpaceApp`:**
+  - Muestra «Iniciar sesión» solo si `available`.
+  - Al iniciar y al cerrar la sesión recarga la página, porque el HTML del Owner viene con otra CSP.
+  - Muestra la insignia Owner con «Cerrar sesión».
+  - Muestra la barra de la página: estado «Sin publicar»/«Publicada», «Vista previa»/«Editar», «+ Página siguiente», «Publicar»/«Despublicar» y «Eliminar» (con confirmación).
+  - Antes de crear, publicar, eliminar o cerrar la sesión, guarda lo que tiene el editor (`flush`).
+- **`SpaceSidebar`:**
+  - Pone un «+» visible (no hover) en cada grupo y carpeta, con un menú «Nueva página» / «Nueva carpeta».
+  - Al pie del índice pone «Nueva página» y «Nuevo grupo».
+  - Marca los borradores con `ps-nav-link--draft`.
+- **`PageArticle`:** marca el título de un borrador con `ps-article-title--draft`. Los borradores se ven en ámbar (`--ps-warning`) y en el índice llevan « · sin publicar».
+- **Editor:**
+  - `editor/OwnerPageEditor.tsx` se carga en un chunk aparte (`lazy`), así el lector no lo descarga. Instala primero el transporte `wikiOwnerTransport` (tipo `published`), que lleva los dos comandos de `invoke` y sirve los archivos desde `/files/<ruta lógica>`.
+  - Después monta el `MainView` de la app (Milkdown, el mismo que usa el tablero publicado) con el contexto fijo `#Publico`, dentro de `.notia-app-shell` con el tema del sitio.
+  - Guarda solo con `MARKDOWN_AUTOSAVE_DEBOUNCE_MS` y `expectedRevision`. Un 409 avisa del conflicto sin pisar nada.
+  - Con el ancho completo de escritorio, «En esta página» se oculta mientras se edita.
+- **Diálogos:** `OwnerDialogs.tsx` tiene el inicio de sesión, el nombre y la confirmación. Escape cierra; los errores del servidor quedan en el diálogo.
+
+**Plataformas.** Como los espacios públicos, todo esto corre en Windows y Linux (`mod owner` no se compila en Android ni iOS). En Android no hay servidor de espacios. La interfaz tiene objetivos de 44 px con `pointer: coarse` y no depende del hover, aunque la edición se hace desde la propia computadora.
+
+**Límites.**
+- El editor resuelve imágenes y bloques por ruta lógica, pero `/files/` sirve solo las imágenes que están dentro de los elementos del espacio: una imagen de afuera no se ve en el editor.
+- No se puede editar desde otro equipo de la red (es la decisión tomada; haría falta HTTPS).
+- No se renombran ni se mueven páginas o carpetas desde la wiki: el título de la página es su primer `#`, y el nombre del archivo queda el de la creación.
+- **En desarrollo** el servidor de la wiki sirve la interfaz desde `dist/`, que `scripts/tauri-dev-linux.sh` genera solo al arrancar. El backend se recompila solo, pero la página no: con un `tauri dev` que ya estaba abierto, el servidor respondía `available: true` y el sitio seguía sin «Iniciar sesión». Después de cambiar `src/modules/public-space/`, correr `npm run build -- --minify=false` o reiniciar `npm run dev:tauri`. En release la interfaz va embebida en el programa.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib -- public_spaces markdown_editing`: 63 aprobados. Pruebas nuevas:
+  - `a_draft_is_marked_in_the_index`
+  - `the_owner_sees_drafts_and_readers_step_over_them`
+  - `a_property_is_replaced_or_added`
+  - las de `editing.rs`
+- `cargo test -p notia-app --lib`: 590 aprobados. Pruebas nuevas:
+  - `only_the_owner_signs_in`
+  - `a_page_added_after_another_is_a_draft_until_published`, que cubre la cadena, el borrador oculto al lector y «Siguiente» saltándolo
+  - `groups_and_folders_start_with_a_page_and_stay_inside_the_space`
+  - `only_this_computer_and_this_port_reach_the_owner`, con `Host`, `Origin` y `Content-Type`
+- `cargo check -p notia`: sin advertencias nuevas.
+- `npx tsc -p tsconfig.app.json --noEmit` y ESLint de `src/modules/public-space` y `src/services/transport`: sin errores.
+- Vitest (con `NODE_OPTIONS=--no-experimental-webstorage`):
+  - `src/modules/public-space`: 15 aprobados. `PublicSpaceOwner.test.tsx` es nueva: un lector sin inicio de sesión, el error del inicio de sesión, el borrador marcado, la barra, la vista previa, «+ Página siguiente» con `after`, y «Nuevo grupo».
+  - `src/components/notia`: 372 aprobados.
+- `vite build`: genera `OwnerPageEditor` aparte. `public-space.js` queda en 30,8 kB.
+
+**Pendiente.**
+- Probar a mano en `http://127.0.0.1:<puerto>`:
+  - iniciar sesión con el Owner y con otra cuenta;
+  - crear página, grupo y carpeta;
+  - página siguiente;
+  - editar con imágenes y bloques;
+  - publicar y despublicar;
+  - eliminar.
+- Confirmar desde otro equipo que no aparecen el botón ni los borradores.
+- Compilar en Windows.
+
+## Estado sincronizado de esta iteración: Publicar y espacios públicos en Linux
+
+**Problema.** En Linux, Configuraciones no mostraba **Publicar**, así que ni el tablero publicado del Task Manager ni los espacios públicos (la wiki de solo lectura) se podían usar. `device_capabilities` declaraba `publication` solo para Windows, y el servidor del tablero publicado (`task_manager_publication.rs`) estaba entero detrás de `cfg(target_os = "windows")`. Los espacios públicos ya compilaban en Linux; solo estaban ocultos porque viven en la misma sección.
+
+**Cambio.**
+- `device_capabilities.publication` es `true` en Windows y Linux. La interfaz usa esa capacidad (y, mientras no llega, la plataforma `windows` o `linux`) para mostrar **Publicar** y para pedir la URL actual al abrir Configuraciones.
+- El servidor del tablero publicado, su autoarranque (`task_manager_publication_source`), los turnos del chat publicado (`ai_chat::PublishedTurn` y afines) y las contraseñas de primer ingreso y cambio desde la publicación (`library_users`) compilan con `cfg(any(target_os = "windows", target_os = "linux"))`. Android sigue sin publicación.
+- «Abrir en el navegador» usa `xdg-open` en Linux (`cmd /C start` en Windows), como ya hacían los espacios públicos.
+- **Sesiones recordadas en Linux.** `device_secret` solo sella con DPAPI en Windows; en Linux deja el dato tal cual en la carpeta de datos de la app (contrato existente, igual que «Recordar datos»). Para que los tokens de «Recordar sesión» del tablero publicado no los lea otra cuenta del equipo, el archivo `task-manager-publication/sessions-<biblioteca>.bin` se escribe con permisos `0600`; si no se pueden poner, no se guarda.
+- Diferencia de plataforma: el aviso de la URL dice que hay que permitir el puerto en el firewall; en Windows es Notia en redes privadas, en Linux depende del firewall de la distribución (por ejemplo, `firewalld` o `ufw`).
+
+**Validaciones.** `cargo check -p notia` sin errores en Linux, sin advertencias nuevas. `cargo test -p notia-app --lib`: 585 aprobados; las pruebas de `task_manager_publication` ahora también corren en Linux. Dos se ajustaron por plataforma: la de rutas cambiadas usa una ruta absoluta del host de cada sistema (`C:/…` no es absoluta en Linux, así que se tomaba como ruta relativa dentro del vault y no como fuga), y la de sesiones recordadas comprueba el sellado en Windows y los permisos `0600` en Linux. `npx tsc -p tsconfig.app.json --noEmit` sin errores, ESLint sin errores en `SettingsModal.tsx`, Vitest de `src/components/notia` (con `NODE_OPTIONS=--no-experimental-webstorage`) 372 aprobados. **Pendiente:** probar a mano en Linux publicar un tablero, entrar desde otro equipo de la red (HTTPS con certificado autofirmado y el firewall abierto), «Recordar sesión» después de reiniciar Notia, y abrir un espacio público; compilar de nuevo en Windows, que no se pudo verificar desde Linux.
+
+## Estado sincronizado de esta iteración: chats de una nota en todos los dispositivos
+
+**Problema.** Un chat creado en Android junto a `Cursos/Ingles/anotaciones.md` no aparecía al abrir esa nota en Linux, que ofrecía empezar uno nuevo. El chat guarda la nota en `contextScopeKey` como `document:<ruta que muestra el explorador>`. Esa ruta depende del dispositivo: en Android es `content://…/tree/primary%3Anotia/Cursos/Ingles/anotaciones.md`; en Linux, `/run/media/…/gaia/Cursos/Ingles/anotaciones.md`. `context_match_score` las comparaba por igualdad.
+
+**Cambio.** La clave de una nota se guarda con la ruta dentro de la biblioteca (`document:Cursos/Ingles/anotaciones.md`), igual en todos los dispositivos. La interfaz no cambia: sigue armando la clave con la ruta visible.
+- `chat_turn::stored_scope_key` (núcleo) convierte `document:<ruta visible>` en `document:<ruta lógica>` con `library_logical_path`. Las demás claves y las rutas fuera de la biblioteca quedan como están. `chat_history::stored_document` la aplica en cada guardado (turno, chat nuevo, `backend_set_chat_context`).
+- `chat_turn::visible_scope_key` hace lo inverso en `visible_document`: la interfaz recibe la clave con la ruta de su dispositivo. Por eso su comparación local (`hasExpectedContext`, `doesChatDocumentMatchPreferredContext`) sigue coincidiendo y no vuelve a pedir el contexto en bucle.
+- `backend_match_chat` lleva a la forma guardada la clave de la vista y la de cada chat (así también las claves absolutas viejas del mismo dispositivo) y compara con `chat_turn::same_scope`. Esta reconoce las claves que guardaron versiones anteriores con la ruta de otro dispositivo: un árbol SAF `content://<autoridad>/tree/<árbol>/<ruta>`, comparando la ruta después del árbol, o una carpeta de otra computadora (`/…` o `C:\…`), si termina en `/<ruta de la nota>`. Al abrir ese chat junto a la nota, `backend_set_chat_context` lo guarda con la clave portable.
+
+**Límite.** Una clave vieja de otra computadora se reconoce por el final de la ruta. Si la biblioteca tiene `X/Cursos/a.md` y `Cursos/a.md`, el chat viejo de la primera podría ofrecerse en la segunda mientras no tenga uno propio. Las claves nuevas no tienen ese problema.
+
+**Validaciones.** `cargo test -p notia-backend-core --lib` 868 aprobados, con las pruebas nuevas de `stored_scope_key`, `visible_scope_key` y `same_scope` (Android, Linux y Windows; otra nota, nombre parcial y otro tipo de clave no coinciden). `cargo test -p notia-app --lib` 541 aprobados, con la regresión `a_note_finds_its_chat_from_another_device`: una biblioteca en disco con un chat que tiene la clave del teléfono lo encuentra desde la ruta de Linux, `backend_set_chat_context` devuelve la clave visible y el archivo queda con `document:Cursos/Ingles/anotaciones.md`. **Pendiente:** confirmarlo en la app con la biblioteca `gaia`, y desde Android abrir un chat creado en Linux.
 
 ## Estado sincronizado de esta iteración: pestañas en ventanas separadas (Windows y Linux)
 
@@ -851,7 +1092,7 @@ Los 15 fallos de `notia-app` y los 5 de `notia-backend-core` se corrigieron. Cad
 
 - **Dispositivos y navegadores:** probar a mano en Android real (SAF, chat, voz), en Chrome y Firefox, y en un teléfono contra el servidor headless. Solo se probó Edge sin ventana.
 - **Publicación en vivo:** no se ejecutó `scripts/task-manager-publication-e2e.mjs` contra una publicación real; solo se verificó su sintaxis.
-- **Plataformas del servidor:** la publicación y los backups siguen siendo solo de Windows. El dictado remoto no está disponible en Linux.
+- **Plataformas del servidor:** los backups siguen siendo solo de Windows; la publicación corre en Windows y Linux. El dictado remoto no está disponible en Linux.
 
 ## Estado sincronizado de esta iteración: separación backend/frontend — fase 5, cliente remoto
 
@@ -3965,7 +4206,7 @@ La autenticación y autorización vigentes de ese flujo son las descritas en el 
 - Archivo `task-mannager/PomodoroLog.md` con registro histórico de sesiones Pomodoro.
 - Archivos de índice (`TaskIndex.md`, `FinishedTaskIndex.md`, `CancelledTaskIndex.md`) que listan las tareas de cada tablero.
 - Estado UI en componentes locales (`useState`), metadata compartida en `.notia-task-manager.json` y caché/preferencias locales en `taskManagerStorage.ts`.
-- URL LAN temporal y editable para los tableros seleccionados en `taskManagerPublicationSettingsStorage.ts`; deja de responder al cambiar la selección o cerrar Notia. Requiere que el Firewall de Windows permita Notia en redes privadas.
+- URL LAN temporal y editable para los tableros seleccionados en `taskManagerPublicationSettingsStorage.ts`; deja de responder al cambiar la selección o cerrar Notia. Requiere que el firewall permita el puerto (en Windows, Notia en redes privadas).
 
 #### Pasos del proceso
 

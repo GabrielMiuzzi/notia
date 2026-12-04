@@ -276,7 +276,7 @@ export function SettingsModal({
     WhatsApp: capabilities?.whatsapp ?? !isAndroidBackend,
     Webhook: capabilities?.webhook ?? !isAndroidBackend,
     Backups: capabilities?.backups ?? platform === 'windows',
-    Publicar: capabilities?.publication ?? platform === 'windows',
+    Publicar: capabilities?.publication ?? (platform === 'windows' || platform === 'linux'),
   } satisfies Partial<Record<SettingsSection, boolean>>
   const visibleSections = SETTINGS_SECTIONS.filter((section) => !(section in offers) || offers[section as keyof typeof offers])
   const [searchQuery, setSearchQuery] = useState('')
@@ -428,7 +428,7 @@ export function SettingsModal({
   }, [activeLibrary, open])
 
   useEffect(() => {
-    if (!open || platform !== 'windows') return
+    if (!open || !offers.Publicar) return
     let cancelled = false
     void getTaskManagerPublicationUrl()
       .then((url) => {
@@ -438,7 +438,7 @@ export function SettingsModal({
         if (!cancelled) setPublicationUrl(null)
       })
     return () => { cancelled = true }
-  }, [open, platform])
+  }, [open, offers.Publicar])
 
   useEffect(() => {
     if (!open || activeSection !== 'Publicar') return
@@ -1656,7 +1656,7 @@ export function SettingsModal({
                     <div className="notia-settings-block">
                       <div className="notia-settings-row-label">
                         <span className="notia-settings-block-title">Tableros del Task Manager</span>
-                        <SettingsBadge>Solo Windows</SettingsBadge>
+                        <SettingsBadge>Windows y Linux</SettingsBadge>
                       </div>
                       <div className="notia-settings-row-description">El mismo Task Manager, con vistas y edición, en cualquier navegador de la red local. Notia tiene que seguir abierta.</div>
                       {taskManagerBoards.length === 0 ? (
@@ -1702,7 +1702,7 @@ export function SettingsModal({
                     {publicationUrl ? (
                       <SettingsRow
                         label="URL"
-                        description="Si otro equipo no puede abrirla, permití Notia en el Firewall de Windows para redes privadas. Usa HTTPS con un certificado autofirmado: en cada equipo remoto aceptá o instalá el certificado de Notia la primera vez."
+                        description="Si otro equipo no puede abrirla, permití el puerto en el firewall (en Windows, Notia en redes privadas). Usa HTTPS con un certificado autofirmado: en cada equipo remoto aceptá o instalá el certificado de Notia la primera vez."
                       >
                         <span className="notia-settings-path" aria-label="URL de publicación">{publicationUrl}</span>
                       </SettingsRow>

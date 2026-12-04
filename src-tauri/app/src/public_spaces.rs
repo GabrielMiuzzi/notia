@@ -5,13 +5,13 @@
 //! `backend-core::public_spaces`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::backend::public_spaces::site::{Site, SitePage};
+use crate::backend::public_spaces::site::{Audience, Site, SitePage};
 use crate::backend::public_spaces::{
     free_port, in_items, is_covered, is_public_context, normalize_public_spaces, publishable_path, spaces_of, validate, ItemKind, PublicSpace,
     SpaceItem, PUBLIC_CONTEXT_TAG,
@@ -32,6 +32,21 @@ pub(crate) struct Snapshot {
     generation: i64,
     space: PublicSpace,
     pub(crate) site: Site,
+    /// The notes read, for the Owner's site, built the first time it asks.
+    pages: Vec<SitePage>,
+    images: Vec<String>,
+    owner_site: OnceLock<Site>,
+}
+
+impl Snapshot {
+    /// The site a reader sees, or the Owner's (with the drafts).
+    pub(crate) fn site_for(&self, owner: bool) -> &Site {
+        if !owner {
+            return &self.site;
+        }
+        self.owner_site
+            .get_or_init(|| Site::build_for(&self.space.name, &self.space.items, self.pages.clone(), self.images.clone(), Audience::Owner))
+    }
 }
 
 #[derive(Default)]
@@ -39,7 +54,19 @@ pub(crate) struct PublicSpacesState {
     snapshots: Mutex<HashMap<String, Arc<Snapshot>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     servers: Mutex<HashMap<String, server::Running>>,
+    /// The Owner's sessions on the sites (`sessions.rs`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    owner_sessions: Mutex<sessions::OwnerSessions>,
     errors: Mutex<HashMap<String, String>>,
+}
+
+/// Forgets what the spaces of `library_id` read: the next request reads the
+/// library again.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+fn forget_snapshots(app: &AppHandle, library_id: &str) {
+    if let Ok(mut cache) = app.state::<PublicSpacesState>().snapshots.lock() {
+        cache.retain(|_, snapshot| snapshot.space.library_id != library_id);
+    }
 }
 
 /// Whether the note at `path` is inside a folder that a published space
@@ -97,7 +124,15 @@ fn build_snapshot(app: &AppHandle, space: &PublicSpace) -> Result<Snapshot, Back
         }
         Ok(())
     })?;
-    Ok(Snapshot { built_at: Instant::now(), generation, site: Site::build(&space.name, &space.items, pages, images), space: space.clone() })
+    Ok(Snapshot {
+        built_at: Instant::now(),
+        generation,
+        site: Site::build(&space.name, &space.items, pages.clone(), images.clone()),
+        space: space.clone(),
+        pages,
+        images,
+        owner_site: OnceLock::new(),
+    })
 }
 
 /// What the space `id` shows now, read again when it is older than
@@ -374,6 +409,12 @@ fn remember_error(app: &AppHandle, id: &str, error: Option<String>) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod owner;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod pending;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod sessions;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod server;
 

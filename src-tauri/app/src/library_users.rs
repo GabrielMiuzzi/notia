@@ -11,7 +11,7 @@ use crate::database::open_mobile_library_connection;
 use crate::library_registry::{LibraryBindingRegistry, LibraryBindingRoot};
 use crate::user_auth::{hash_password, verify_password};
 
-const OWNER_USER_ID: &str = "user-owner";
+pub(crate) const OWNER_USER_ID: &str = "user-owner";
 const OWNER_ROLE_ID: &str = "role-owner";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -246,7 +246,7 @@ pub(crate) fn set_owner_password(app: &AppHandle, context: &LibraryDatabaseConte
 
 /// What a person may do with a user name in the first-time flow of the
 /// published Task Manager.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FirstPasswordCheck {
     /// The user exists and has no password yet.
@@ -259,7 +259,7 @@ pub(crate) enum FirstPasswordCheck {
 
 /// Whether `username` can create its first password in the published Task
 /// Manager.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn first_password_check(library_path: &str, username: &str) -> FirstPasswordCheck {
     let username = username.trim();
     if username.is_empty() || username.chars().count() > 64 {
@@ -287,7 +287,7 @@ pub(crate) fn first_password_check(library_path: &str, username: &str) -> FirstP
 
 /// Stores the first password of a published Task Manager user that had
 /// none. Returns the user id.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn create_first_password(library_path: &str, username: &str, password: &str) -> Result<String, String> {
     let FirstPasswordCheck::Allowed(user_id) = first_password_check(library_path, username) else {
         return Err("Ese usuario no puede crear una contraseña acá.".to_string());
@@ -308,7 +308,7 @@ pub(crate) fn create_first_password(library_path: &str, username: &str, password
 
 /// Changes the password of a published Task Manager user after checking
 /// the current one. The Owner's is changed in the app. Returns the user id.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn change_password(library_path: &str, username: &str, current: &str, new: &str) -> Result<String, String> {
     let user_id = authenticate_library_user(library_path, username, current).ok_or_else(|| "Usuario o contraseña incorrectos.".to_string())?;
     if user_id == OWNER_USER_ID {

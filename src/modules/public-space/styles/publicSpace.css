@@ -1510,6 +1510,414 @@ pre.ps-mermaid.ps-diagram-error::before {
   }
 }
 
+/* The Owner: sign-in, the page's bar, the index's «+» and the editor */
+
+.ps-button {
+  min-height: 36px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ps-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ps-accent) 45%, var(--ps-hairline));
+}
+
+.ps-button:focus-visible,
+.ps-owner-link:focus-visible,
+.ps-add-menu button:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+.ps-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ps-button--primary {
+  border-color: var(--ps-accent);
+  background: var(--ps-accent);
+  color: var(--ps-bg);
+}
+
+.ps-button--danger {
+  border-color: color-mix(in srgb, var(--ps-danger) 55%, var(--ps-hairline));
+  color: var(--ps-danger);
+}
+
+.ps-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-account-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  color: var(--ps-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* A page that readers do not see: its title in amber. */
+.ps-nav-link--draft,
+.ps-nav-row[data-active] .ps-nav-link--draft,
+.ps-article-title--draft {
+  color: var(--ps-warning);
+}
+
+.ps-nav-link--draft::after {
+  content: " · sin publicar";
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+.ps-nav-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.ps-nav-group-head .ps-nav-group-title {
+  margin-bottom: 0;
+}
+
+.ps-add {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.ps-add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 25;
+  min-width: 168px;
+  padding: 4px;
+  display: grid;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-elevated);
+  box-shadow: 0 12px 32px color-mix(in srgb, #0F1420 35%, transparent);
+}
+
+.ps-add-menu button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-add-menu button:hover {
+  background: var(--ps-panel);
+}
+
+.ps-nav-owner-actions {
+  margin-top: 24px;
+  padding-top: 12px;
+  display: grid;
+  gap: 2px;
+  border-top: 1px solid var(--ps-hairline);
+}
+
+.ps-owner-link {
+  min-height: 34px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ps-muted);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-owner-link:hover {
+  background: var(--ps-panel);
+  color: var(--ps-text);
+}
+
+.ps-owner-link svg,
+.ps-add-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.ps-owner-bar {
+  max-width: 768px;
+  margin: 0 auto 24px;
+  padding: 8px 8px 8px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  background: var(--ps-panel);
+}
+
+.ps-main[data-editing] .ps-owner-bar {
+  max-width: none;
+}
+
+.ps-owner-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ps-status {
+  color: var(--ps-success);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ps-status[data-draft] {
+  color: var(--ps-warning);
+}
+
+/* Changes of a published page that readers do not see until Merge. */
+.ps-pending {
+  max-width: 768px;
+  margin: -12px auto 24px;
+  padding: 10px 10px 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  border: 1px solid var(--ps-warning);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ps-warning) 12%, transparent);
+}
+
+.ps-main[data-editing] .ps-pending {
+  max-width: none;
+}
+
+.ps-pending-text {
+  flex: 1 1 280px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.ps-pending-text strong {
+  color: var(--ps-warning);
+}
+
+.ps-pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* While editing, the column is as tall as the window under the header: the
+   bar, the Merge warning and the trail take what they need and the app's
+   editor fills the rest, scrolling inside, so its end is always in view.
+   A window too short for it scrolls the page instead. */
+.ps-main[data-editing] {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--ps-header-height));
+  height: calc(100dvh - var(--ps-header-height));
+  padding-top: 20px;
+  padding-bottom: 16px;
+}
+
+.ps-main[data-editing] > * {
+  flex: none;
+}
+
+.ps-main[data-editing] .ps-owner-bar,
+.ps-main[data-editing] .ps-pending {
+  margin: 0 0 12px;
+}
+
+.ps-editor-breadcrumb {
+  margin-bottom: 8px;
+}
+
+.ps-main[data-editing] > .ps-owner-editor {
+  flex: 1 1 auto;
+  min-height: 320px;
+}
+
+.ps-owner-editor {
+  display: flex;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.ps-owner-editor > .notia-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* While editing, the outline gives its column to the editor. */
+.ps-main[data-editing] + .ps-aside {
+  display: none;
+}
+
+@media (min-width: 1280px) {
+  .ps-layout:has(.ps-main[data-editing]) {
+    grid-template-columns: 288px minmax(0, 1fr);
+  }
+}
+
+.ps-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 45;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 10px 16px;
+  transform: translateX(-50%);
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+  font-size: 14px;
+  box-shadow: 0 12px 32px color-mix(in srgb, #0F1420 35%, transparent);
+}
+
+/* Dialogs */
+
+.ps-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  padding: 12vh 16px 16px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: color-mix(in srgb, #0F1420 60%, transparent);
+}
+
+.ps-dialog {
+  width: min(440px, 100%);
+  padding: 20px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 14px;
+  background: var(--ps-elevated);
+  box-shadow: 0 24px 60px color-mix(in srgb, #0F1420 45%, transparent);
+}
+
+.ps-dialog-title {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.ps-dialog-form {
+  display: grid;
+  gap: 14px;
+}
+
+.ps-dialog-text {
+  margin: 0;
+  color: var(--ps-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.ps-field {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.ps-field input {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+  color: var(--ps-text);
+  font: inherit;
+}
+
+.ps-field input:focus {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+
+.ps-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ps-check input {
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  flex: none;
+  accent-color: var(--ps-accent);
+}
+
+.ps-check span {
+  display: grid;
+  gap: 2px;
+}
+
+.ps-check small {
+  color: var(--ps-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.ps-check input:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+.ps-dialog-error {
+  margin: 0;
+  color: var(--ps-danger);
+  font-size: 14px;
+}
+
+.ps-dialog-actions {
+  margin-top: 4px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* Fingers need bigger targets than a pointer. */
 @media (pointer: coarse) {
   .ps-nav-row {
@@ -1520,6 +1928,12 @@ pre.ps-mermaid.ps-diagram-error::before {
   .ps-icon-button,
   .ps-search-trigger {
     min-width: 44px;
+    min-height: 44px;
+  }
+
+  .ps-button,
+  .ps-owner-link,
+  .ps-add-menu button {
     min-height: 44px;
   }
 

@@ -1447,6 +1447,27 @@ pub fn with_context(source: &str, tag: &str) -> Option<String> {
     }
 }
 
+/// The note with the top-level `key` set to `value`: the value is replaced,
+/// or the key added (with a frontmatter when there is none). `None` when it
+/// already has that value, for ColdPass vaults and for malformed frontmatter,
+/// which is never rewritten implicitly.
+pub fn with_property(source: &str, key: &str, value: &str) -> Option<String> {
+    if crate::coldpass::is_coldpass_vault(source) {
+        return None;
+    }
+    let metadata = frontmatter(source).ok()?;
+    let newline = newline_for(source);
+    let serialized = serialize_value(value);
+    match metadata {
+        Some(metadata) => match metadata.fields.iter().find(|field| field.key == key) {
+            Some(field) if field.value.trim().trim_matches(['"', '\'']) == value => None,
+            Some(field) => replace_range(source, field.value_start, field.value_end, &field.replacement(&serialized)).ok(),
+            None => replace_range(source, metadata.close_start, metadata.close_start, &format!("{key}: {serialized}{newline}")).ok(),
+        },
+        None => Some(format!("---{newline}{key}: {serialized}{newline}---{newline}{source}")),
+    }
+}
+
 /// The note with `key: value` (written as is, e.g. `true`) added when it
 /// does not have the key yet; `None` when it has it, for ColdPass vaults
 /// and for malformed frontmatter.
@@ -2094,6 +2115,21 @@ mod tests {
         );
         assert_eq!(with_missing_property("---\npublicado: false\n---\n", "publicado", "true"), None);
         assert_eq!(with_missing_property("Sin propiedades", "publicado", "true").as_deref(), Some("---\npublicado: true\n---\nSin propiedades"));
+    }
+
+    #[test]
+    fn a_property_is_replaced_or_added() {
+        assert_eq!(
+            with_property("---\npublicado: false\ncreatedAt: 1\n---\nCuerpo\n", "publicado", "true").as_deref(),
+            Some("---\npublicado: true\ncreatedAt: 1\n---\nCuerpo\n")
+        );
+        assert_eq!(
+            with_property("---\ncreatedAt: 1\n---\nCuerpo\n", "nextPage", "[[Curso/dos.md]]").as_deref(),
+            Some("---\ncreatedAt: 1\nnextPage: \"[[Curso/dos.md]]\"\n---\nCuerpo\n")
+        );
+        assert_eq!(with_property("---\nnextPage: \"[[a.md]]\"\n---\n", "nextPage", "[[a.md]]"), None);
+        assert_eq!(with_property("Sin propiedades", "publicado", "false").as_deref(), Some("---\npublicado: false\n---\nSin propiedades"));
+        assert_eq!(with_property("---\npublicado: true\n", "publicado", "false"), None);
     }
 
     #[test]

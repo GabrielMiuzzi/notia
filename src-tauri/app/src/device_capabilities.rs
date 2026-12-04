@@ -18,7 +18,7 @@ pub(crate) struct DeviceCapabilities {
     pub(crate) webhook: bool,
     /// Automatic backups of the library (Windows).
     pub(crate) backups: bool,
-    /// Publication of the Task Manager and public spaces (Windows).
+    /// Publication of the Task Manager and public spaces (Windows, Linux).
     pub(crate) publication: bool,
     /// The assistant's terminal, browser and Python scripts.
     pub(crate) terminal: bool,
@@ -36,7 +36,7 @@ pub(crate) fn device_capabilities(app: &AppHandle) -> DeviceCapabilities {
         whatsapp: computer,
         webhook: computer,
         backups: cfg!(target_os = "windows"),
-        publication: cfg!(target_os = "windows"),
+        publication: cfg!(any(target_os = "windows", target_os = "linux")),
         terminal: crate::terminal::is_available(app),
         browser: crate::browser::is_available(app),
         scripts: crate::agent_scripts::is_available(app),

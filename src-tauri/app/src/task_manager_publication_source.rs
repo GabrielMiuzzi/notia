@@ -12,7 +12,7 @@ use crate::backend::{TaskPriority, TaskState};
 
 const OWNER: &str = "user-owner";
 const DEFAULT_ACTIVITY_HOURS: f64 = 8.0;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const AUTOSTART_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[derive(Debug, Deserialize)]
@@ -188,7 +188,7 @@ pub(crate) async fn backend_publish_task_manager(app: AppHandle, payload: Publis
 pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("task-manager-publication-autostart")
         .setup(|app, _api| {
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
                 let app = app.clone();
                 let _ = std::thread::Builder::new().name("notia-publication-autostart".into()).spawn(move || {
@@ -205,7 +205,7 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
                     }
                 });
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             let _ = app;
             Ok(())
         })
