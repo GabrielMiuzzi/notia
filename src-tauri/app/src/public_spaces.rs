@@ -57,6 +57,10 @@ pub(crate) struct PublicSpacesState {
     /// The Owner's sessions on the sites (`sessions.rs`).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     owner_sessions: Mutex<sessions::OwnerSessions>,
+    /// Turns of the wikis' AI chats that run now: request id → space id
+    /// (`assistant.rs`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    assistant_turns: Mutex<HashMap<String, String>>,
     errors: Mutex<HashMap<String, String>>,
 }
 
@@ -399,6 +403,38 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
         .build()
 }
 
+/// Runs a tool of a wiki's AI chat (`wiki_*`), for the wiki of its turn.
+pub(crate) fn assistant_tool(app: &AppHandle, context: &crate::backend::BackendRequestContext, name: &str, arguments: &serde_json::Value) -> Result<serde_json::Value, BackendError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        assistant::execute_tool(app, context, name, arguments)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, context, name, arguments);
+        Err(BackendError::new(BackendErrorCode::Unsupported, "La wiki se edita desde la computadora que la publica.", false))
+    }
+}
+
+/// The change a tool of a wiki's AI chat asks to confirm.
+pub(crate) fn assistant_preview(
+    app: &AppHandle,
+    context: &crate::backend::BackendRequestContext,
+    call_id: &str,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<crate::backend::MutationPreview, BackendError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        assistant::preview(app, context, call_id, name, arguments)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, context, call_id, name, arguments);
+        Err(BackendError::new(BackendErrorCode::Unsupported, "La wiki se edita desde la computadora que la publica.", false))
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn remember_error(app: &AppHandle, id: &str, error: Option<String>) {
     if let Ok(mut errors) = app.state::<PublicSpacesState>().errors.lock() {
@@ -409,6 +445,8 @@ fn remember_error(app: &AppHandle, id: &str, error: Option<String>) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod assistant;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod owner;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

@@ -28,7 +28,7 @@ interface AiTaskWorkflowGraphProps {
  */
 export function AiTaskWorkflowGraph({ code, focusedNode = null, onSelectNode }: AiTaskWorkflowGraphProps) {
   const appTheme = useAppSelector(selectTheme)
-  const { result, error } = useMermaidRender({ code, config: COMPACT_FLOWCHART, theme: appTheme === 'light' ? 'light' : 'dark' })
+  const { result, error } = useMermaidRender({ code, config: COMPACT_FLOWCHART, theme: appTheme })
   const containerRef = useRef<HTMLDivElement | null>(null)
   const svg = result?.svg ?? null
 

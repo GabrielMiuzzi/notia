@@ -181,7 +181,8 @@ pub(crate) fn split_parts(args: &Value) -> Result<Option<Vec<Value>>, AgentInput
     let total = args.get("amount").and_then(|value| normalize_decimal(value, 2));
     let mut parts = Vec::new();
     let mut amounts = Vec::new();
-    for split in splits {
+    let reference = optional_text(args, "sourceReference");
+    for (index, split) in splits.iter().enumerate() {
         let amount = split.get("amount").and_then(|value| normalize_decimal(value, 2));
         let category = text(split, "categoryId");
         let (Some(amount), false) = (amount, category.is_empty()) else {
@@ -194,6 +195,12 @@ pub(crate) fn split_parts(args: &Value) -> Result<Option<Vec<Value>>, AgentInput
             object.insert("categoryId".into(), json!(category));
             if let Some(description) = optional_text(split, "description") {
                 object.insert("description".into(), json!(description));
+            }
+            // The evidence reference makes each movement idempotent: the
+            // parts after the first get their own, or they would be taken
+            // as repeats of the first (2026-11-24, 2026-11-27).
+            if let (Some(reference), true) = (&reference, index > 0) {
+                object.insert("sourceReference".into(), json!(format!("{reference}#parte-{}", index + 1)));
             }
         }
         amounts.push(amount);
@@ -1052,6 +1059,45 @@ pub(crate) fn build_transaction(
 }
 
 /// Movimiento vigente ya registrado con la misma evidencia de origen.
+/// The movements of a month that match the filters of
+/// `list_finance_movements` (text words in the description, account,
+/// category, type, status and amount range), so a check of one charge does
+/// not read the whole month (2026-12-08). An amount filter that does not
+/// parse is an error the model can fix.
+pub(crate) fn filtered_movements(transactions: Vec<FinanceTransaction>, args: &Value) -> Result<Vec<FinanceTransaction>, AgentInputError> {
+    let amount = |name: &str| {
+        args.get(name)
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                normalize_decimal(value, 2)
+                    .and_then(|text| crate::finance::parse_cents(&text).ok())
+                    .ok_or_else(|| AgentInputError::with_instruction("invalid-finance-amount", name, "Usá un importe positivo, por ejemplo 75000 o 75.000,50."))
+            })
+            .transpose()
+    };
+    let (min, max) = (amount("minAmount")?, amount("maxAmount")?);
+    let terms = notia_backend_core::text_search::query_terms(&text(args, "query"));
+    let account = optional_text(args, "accountId");
+    let category = optional_text(args, "categoryId");
+    let kind = optional_text(args, "transactionType");
+    let status = optional_text(args, "status");
+    Ok(transactions
+        .into_iter()
+        .filter(|transaction| account.as_deref().is_none_or(|account| transaction.account_id == account || transaction.destination_account_id.as_deref() == Some(account)))
+        .filter(|transaction| category.as_deref().is_none_or(|category| transaction.category_id.as_deref() == Some(category)))
+        .filter(|transaction| kind.as_deref().is_none_or(|kind| transaction.transaction_type == kind))
+        .filter(|transaction| status.as_deref().is_none_or(|status| transaction.status == status))
+        .filter(|transaction| {
+            let cents = crate::finance::parse_cents(&transaction.amount).unwrap_or_default().abs();
+            min.is_none_or(|min| cents >= min) && max.is_none_or(|max| cents <= max)
+        })
+        .filter(|transaction| {
+            let text = notia_backend_core::text_search::fold(&format!("{} {}", transaction.description, transaction.raw_source.as_deref().unwrap_or_default()));
+            terms.iter().all(|term| text.contains(term.as_str()))
+        })
+        .collect())
+}
+
 pub(crate) fn existing_transaction<'a>(
     transactions: &'a [FinanceTransaction],
     source_reference: &str,
@@ -1312,6 +1358,26 @@ mod tests {
         assert_eq!(build(adjustment, false), Ok(()));
     }
 
+    /// «list_finance_movements devolvió un resultado extenso y truncado»
+    /// (2026-12-08): a charge is checked with filters.
+    #[test]
+    fn movements_are_filtered_by_text_account_and_amount() {
+        let movement = |id: &str, amount: &str, account: &str, description: &str| -> FinanceTransaction {
+            serde_json::from_value(json!({
+                "id": id, "transactionType": "expense", "amount": amount, "currency": "ARS", "effectiveDate": "2026-12-08",
+                "accountId": account, "description": description, "source": "agent", "status": "confirmed",
+            }))
+            .expect("transaction")
+        };
+        let month = || vec![movement("1", "75000", "mp", "Limpieza facial"), movement("2", "1200", "mp", "Kiosco"), movement("3", "75000", "visa", "Cena")];
+        let ids = |args: Value| filtered_movements(month(), &args).expect("filters").into_iter().map(|transaction| transaction.id).collect::<Vec<_>>();
+        assert_eq!(ids(json!({ "query": "limpieza facial" })), ["1"]);
+        assert_eq!(ids(json!({ "minAmount": "70.000", "maxAmount": "80000" })), ["1", "3"]);
+        assert_eq!(ids(json!({ "accountId": "mp", "maxAmount": "5000" })), ["2"]);
+        assert_eq!(ids(json!({})).len(), 3);
+        assert!(filtered_movements(month(), &json!({ "minAmount": "mucho" })).is_err());
+    }
+
     #[test]
     fn a_movement_splits_into_categories_that_add_up_to_its_total() {
         let order = json!({
@@ -1323,6 +1389,10 @@ mod tests {
         assert_eq!((parts[0]["amount"].as_str(), parts[0]["categoryId"].as_str(), parts[0]["description"].as_str()), (Some("10000"), Some("Supermercado"), Some("Pedido Rappi")));
         assert_eq!((parts[1]["amount"].as_str(), parts[1]["description"].as_str()), (Some("2500.5"), Some("Cigarrillos")));
         assert!(parts.iter().all(|part| part.get("splits").is_none() && part["accountId"] == "a1"));
+        // Parts of a movement from evidence are not repeats of each other.
+        let from_mail = json!({ "amount": "10", "sourceReference": "gmail:abc", "splits": [{ "amount": "4", "categoryId": "A" }, { "amount": "6", "categoryId": "B" }] });
+        let parts = split_parts(&from_mail).expect("valid").expect("split");
+        assert_eq!((parts[0]["sourceReference"].as_str(), parts[1]["sourceReference"].as_str()), (Some("gmail:abc"), Some("gmail:abc#parte-2")));
         assert_eq!(split_parts(&json!({ "amount": "10" })), Ok(None));
         let off = json!({ "amount": "100", "splits": [{ "amount": "60", "categoryId": "A" }, { "amount": "30", "categoryId": "B" }] });
         let error = split_parts(&off).expect_err("does not add up");

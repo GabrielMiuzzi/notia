@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { AiTaskCard, AiTaskDetail } from '../types/aiTasksTypes'
 import { AiTasksView } from './AiTasksView'
-import { getAiTaskChatFocus } from '../services/aiTaskChatFocus'
+import { getAiTaskChatFocus, setAiTaskChatFocus } from '../services/aiTaskChatFocus'
 
 const callBackend = vi.fn()
 const listeners = new Map<string, (value: unknown) => void>()
@@ -81,6 +81,7 @@ describe('AiTasksView', () => {
   beforeEach(() => {
     callBackend.mockReset()
     listeners.clear()
+    setAiTaskChatFocus(null)
     respond()
   })
   afterEach(cleanup)
@@ -239,7 +240,10 @@ describe('AiTasksView', () => {
     await waitFor(() => expect(getAiTaskChatFocus()).toMatchObject({ taskId: 't1', node: 's3', nodeLabel: 'Paso 3 · Encadenar' }))
     fireEvent.change(select, { target: { value: 'plan' } })
     await waitFor(() => expect(getAiTaskChatFocus()?.node).toBe('plan'))
+    // Leaving the tab keeps the chat on the task, and coming back reopens it.
     cleanup()
-    expect(getAiTaskChatFocus()).toBeNull()
+    expect(getAiTaskChatFocus()).toMatchObject({ taskId: 't1', node: 'plan' })
+    render(<AiTasksView library={LIBRARY} />)
+    expect(await screen.findByRole('combobox', { name: /El chat lateral habla de/ })).toBeTruthy()
   })
 })

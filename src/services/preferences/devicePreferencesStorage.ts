@@ -24,6 +24,14 @@ export interface DevicePreferences {
   background?: { keepRunning: boolean; separateProcess?: boolean }
   /** Android copy: a meeting's audio waits in the library for the computer's final pass. */
   meetingSecondPass?: { onComputer: boolean }
+  /** SearXNG server of the agent's web search; Rust validates the host and the port. */
+  webSearch?: WebSearchSettings
+}
+
+export interface WebSearchSettings {
+  host: string
+  port: number
+  https: boolean
 }
 
 type SavedSections = Omit<DevicePreferences, 'editorPageSetup'>

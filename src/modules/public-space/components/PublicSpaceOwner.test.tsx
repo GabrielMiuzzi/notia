@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { PublicSpaceApp } from './PublicSpaceApp'
 
 vi.mock('../services/articleEnhancer', () => ({ enhanceArticle: vi.fn(async () => {}) }))
@@ -10,6 +10,17 @@ vi.mock('../editor/OwnerPageEditor', () => ({
     <>
       <div data-testid="owner-editor">{path}</div>
       <button type="button" onClick={() => onPendingChange(true)}>Escribir</button>
+    </>
+  ),
+}))
+
+// The AI chat runs the app's chat; the site only places it and hears it.
+vi.mock('../editor/WikiAssistantChat', () => ({
+  default: ({ openPage, onDataChanged, onClose }: { openPage: string | null; onDataChanged: () => void; onClose: () => void }) => (
+    <>
+      <div data-testid="wiki-chat">{openPage}</div>
+      <button type="button" onClick={onDataChanged}>La IA cambió la wiki</button>
+      <button type="button" onClick={onClose}>Cerrar chat</button>
     </>
   ),
 }))
@@ -28,6 +39,22 @@ const OWNER_SPACE = {
         { url: '/Curso/Borrador', title: 'Borrador', children: [], draft: true },
       ],
     },
+  ],
+}
+
+/** The Owner's index with paths: two loose pages and a group. */
+const MOVABLE_SPACE = {
+  ...OWNER_SPACE,
+  groups: [
+    {
+      title: null,
+      folder: null,
+      entries: [
+        { url: '/Curso/Indice', title: 'Índice', children: [], draft: false, path: 'Curso/Indice.md' },
+        { url: '/Curso/Borrador', title: 'Borrador', children: [], draft: true, path: 'Curso/Borrador.md' },
+      ],
+    },
+    { title: 'Guías', folder: 'Curso/Guias', entries: [{ url: '/Curso/Guias/Uno', title: 'Uno', children: [], draft: false, path: 'Curso/Guias/Uno.md' }] },
   ],
 }
 
@@ -81,6 +108,154 @@ describe('PublicSpaceApp for the Owner', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Índice' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Iniciar sesión' })).toBeNull()
     expect(screen.queryByRole('toolbar', { name: 'Edición de la página' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Mover / })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Abrir el chat de IA' })).toBeNull()
+  })
+
+  it('opens the AI chat at the right for the Owner, for the whole wiki, and reads the site again after a change', async () => {
+    serveSite({ available: true, owner: true })
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    await screen.findByTestId('owner-editor')
+    const toggle = screen.getByRole('button', { name: 'Abrir el chat de IA' })
+    fireEvent.click(toggle)
+    expect((await screen.findByTestId('wiki-chat')).textContent).toBe('Curso/Indice.md')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const panel = screen.getByRole('complementary', { name: 'Chat de IA de la wiki' })
+    const reads = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([input]) => String(input) === '/api/space').length
+    const before = reads()
+    fireEvent.click(screen.getByRole('button', { name: 'La IA cambió la wiki' }))
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    // Closed, it keeps its conversation and its turn: it only hides.
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar chat' }))
+    expect(panel.hidden).toBe(true)
+    expect(screen.getByRole('button', { name: 'Abrir el chat de IA' }).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('moves a page past its neighbour with the arrows of its grip', async () => {
+    const posts = serveSite({ available: true, owner: true }, MOVABLE_SPACE)
+    window.history.replaceState(null, '', '/Curso/Borrador')
+    render(<PublicSpaceApp />)
+    const grip = await screen.findByRole('button', { name: 'Mover Índice' })
+    // The first page has nothing above it.
+    fireEvent.keyDown(grip, { key: 'ArrowUp' })
+    await act(async () => { fireEvent.keyDown(grip, { key: 'ArrowDown' }) })
+    expect(posts).toEqual([{ path: '/api/owner/move', body: { path: 'Curso/Indice.md', placement: 'after', page: 'Curso/Borrador.md' } }])
+    expect((await screen.findByText(/Página movida/)).textContent).toContain('la página siguiente y la anterior se actualizaron')
+  })
+
+  it('offers the grips only while editing, not in «Vista previa»', async () => {
+    serveSite({ available: true, owner: true }, MOVABLE_SPACE)
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    await screen.findByTestId('owner-editor')
+    const bar = screen.getByRole('toolbar', { name: 'Edición de la página' })
+    expect(screen.getByRole('button', { name: 'Mover Índice' })).toBeTruthy()
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Vista previa' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Mover / })).toBeNull())
+    const index = screen.getByRole('navigation', { name: 'Índice' })
+    expect(index.querySelector('[data-drop-page], [data-drop-folder]')).toBeNull()
+    // Adding pages from the index stays available.
+    expect(within(index).getByRole('button', { name: 'Nueva página' })).toBeTruthy()
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Editar' }))
+    expect(await screen.findByRole('button', { name: 'Mover Índice' })).toBeTruthy()
+  })
+
+  it('deletes a page from its right-click menu, only while editing', async () => {
+    const posts = serveSite({ available: true, owner: true }, MOVABLE_SPACE, {
+      '/api/owner/delete': [() => respond({ ok: true, url: '/Curso/Indice' })],
+    })
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    await screen.findByTestId('owner-editor')
+    const index = screen.getByRole('navigation', { name: 'Índice' })
+    const borrador = within(index).getByRole('link', { name: 'Borrador' })
+
+    // Escape closes the menu and gives the focus back.
+    borrador.focus()
+    expect(fireEvent.contextMenu(borrador, { clientX: 40, clientY: 60 })).toBe(false)
+    const menu = screen.getByRole('menu', { name: 'Borrador' })
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', { name: 'Eliminar página' }))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('menu', { name: 'Borrador' })).toBeNull()
+    expect(document.activeElement).toBe(borrador)
+
+    fireEvent.contextMenu(borrador, { clientX: 40, clientY: 60 })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Eliminar página' }))
+    const dialog = screen.getByRole('dialog', { name: 'Eliminar la página' })
+    expect(dialog.textContent).toContain('«Borrador» se elimina de la biblioteca')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Eliminar' })) })
+    expect(posts.filter((post) => post.path.startsWith('/api/owner/delete'))).toEqual([{ path: '/api/owner/delete', body: { path: 'Curso/Borrador.md' } }])
+    // Another page went: the open one stays.
+    expect(window.location.pathname).toBe('/Curso/Indice')
+    expect((await screen.findByText(/Página eliminada/)).textContent).toContain('la anterior y la siguiente quedaron unidas')
+
+    // In «Vista previa» the browser keeps its own menu.
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Edición de la página' })).getByRole('button', { name: 'Vista previa' }))
+    await waitFor(() => expect(index.querySelector('[data-entry-kind]')).toBeNull())
+    expect(fireEvent.contextMenu(within(index).getByRole('link', { name: 'Índice' }))).toBe(true)
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar en Guías' }))
+    expect(screen.queryByRole('menuitem', { name: 'Eliminar carpeta' })).toBeNull()
+  })
+
+  it('deletes a folder with all it holds from its visible menu or a right click', async () => {
+    const posts = serveSite({ available: true, owner: true }, MOVABLE_SPACE, {
+      '/api/owner/delete-folder': [() => respond({ ok: true, pages: 1, url: '/Curso/Indice' })],
+    })
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    await screen.findByTestId('owner-editor')
+    // The group's heading takes the right click too.
+    const head = screen.getByRole('heading', { level: 2, name: 'Guías' })
+    fireEvent.contextMenu(head, { clientX: 40, clientY: 60 })
+    expect(screen.getByRole('menuitem', { name: 'Eliminar carpeta' })).toBeTruthy()
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('menu', { name: 'Guías' })).toBeNull()
+
+    // Without a right click: the folder's «+».
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar o eliminar en Guías' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Eliminar carpeta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Eliminar la carpeta' })
+    expect(dialog.textContent).toContain('con todo lo que tiene: sus páginas, sus subcarpetas y sus archivos')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Eliminar carpeta' })) })
+    expect(posts.filter((post) => post.path.startsWith('/api/owner/delete'))).toEqual([{ path: '/api/owner/delete-folder', body: { folder: 'Curso/Guias' } }])
+    expect((await screen.findByText(/Carpeta eliminada/)).textContent).toBe('Carpeta eliminada con 1 página: la anterior y la siguiente quedaron unidas.')
+  })
+
+  it('goes to the page Rust names after deleting the open one', async () => {
+    serveSite({ available: true, owner: true }, MOVABLE_SPACE, {
+      '/api/owner/delete': [() => respond({ ok: true, url: '/Curso/Indice' })],
+    })
+    window.history.replaceState(null, '', '/Curso/Borrador')
+    render(<PublicSpaceApp />)
+    await screen.findByTestId('owner-editor')
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Edición de la página' })).getByRole('button', { name: 'Eliminar' }))
+    const dialog = screen.getByRole('dialog', { name: 'Eliminar la página' })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Eliminar' })) })
+    await waitFor(() => expect(window.location.pathname).toBe('/Curso/Indice'))
+  })
+
+  it('drops a dragged page into a group and follows the open page to its new address', async () => {
+    const posts = serveSite({ available: true, owner: true }, MOVABLE_SPACE, {
+      '/api/owner/move': [() => respond({ path: 'Curso/Guias/Indice.md', url: '/Curso/Guias/Indice' })],
+    })
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    // The Owner opens the page in the editor.
+    expect((await screen.findByTestId('owner-editor')).textContent).toBe('Curso/Indice.md')
+    const grip = screen.getByRole('button', { name: 'Mover Índice' })
+    const group = screen.getByRole('heading', { level: 2, name: 'Guías' }).parentElement as HTMLElement
+    vi.spyOn(document, 'elementFromPoint').mockReturnValue(group)
+    fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(grip, { pointerId: 1, clientX: 10, clientY: 60 })
+    expect(group.dataset.drop).toBe('inside')
+    await act(async () => { fireEvent.pointerUp(grip, { pointerId: 1, clientX: 10, clientY: 60 }) })
+    expect(group.dataset.drop).toBeUndefined()
+    expect(posts).toEqual([{ path: '/api/owner/move', body: { path: 'Curso/Indice.md', placement: 'inside', folder: 'Curso/Guias' } }])
+    expect(window.location.pathname).toBe('/Curso/Guias/Indice')
   })
 
   it('signs in from this computer and shows the server error', async () => {

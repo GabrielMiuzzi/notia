@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 use crate::host::{AppHandle, Manager};
 
 use crate::finance_agent_inputs;
-use crate::backend_ollama::{platform_ollama_transport, OllamaAgentProvider, OllamaProviderConfig};
+use crate::backend_ai::{AiAgentProvider, AiProviderConfig};
+use crate::backend_opencode::OpenCodeTransport;
 use crate::backend_tauri::{
     BackendEventStore as TauriBackendEventStore, EventStreamKey, TauriBackendEventSink,
 };
@@ -86,7 +87,6 @@ impl BackendRuntimeState {
             .lock()
             .map_err(|_| internal_error("No se pudo configurar el proveedor backend."))? =
             Some(BackendProviderSettings {
-                ollama_url: settings.ollama_url.clone(),
                 model: settings.selected_model.clone(),
                 image_model: settings.image_model.clone(),
                 routing_model: settings.routing_model.clone(),
@@ -135,7 +135,6 @@ impl BackendRuntimeState {
 
 #[derive(Debug, Clone)]
 struct BackendProviderSettings {
-    ollama_url: String,
     /// The general model.
     model: String,
     /// Model of the calls that carry images; empty uses `model`.
@@ -147,6 +146,11 @@ struct BackendProviderSettings {
 }
 
 impl BackendProviderSettings {
+    /// Credential of the calls.
+    fn http(&self) -> crate::services::ai_service::AiHttpSettings {
+        crate::services::ai_service::AiHttpSettings { api_key: self.api_key.clone() }
+    }
+
     /// The same provider with the routing model as its general model, for
     /// the routing call (with images it still goes to the image model).
     fn for_routing(self) -> Self {
@@ -996,15 +1000,11 @@ fn request_prompt_name(app: &AppHandle, request: &AgentRequest) -> String {
         .unwrap_or_else(|| crate::agent_workspace::selected_prompt(app, &request.context.library_id))
 }
 
-/// Builds the system prompt once per request from the embedded defaults and
-/// the library's `.agent` files through the core prompt policy.
-fn compose_request_system_prompt(
-    app: &AppHandle,
-    request: &AgentRequest,
-    visible_tools: &[notia_backend_core::ToolDefinition],
-) -> Result<String, BackendError> {
+/// The parts of the request's system prompt, from the embedded defaults and
+/// the library's `.agent` files.
+fn request_prompt_parts(app: &AppHandle, request: &AgentRequest) -> Result<notia_backend_core::PromptParts, BackendError> {
     let repository = TauriAgentStateRepository { app: app.clone() };
-    let mut parts = notia_backend_core::load_prompt_parts_with_request(
+    notia_backend_core::load_prompt_parts_with_request(
         &repository,
         &request.context,
         &notia_backend_core::PromptLoadRequest {
@@ -1014,7 +1014,32 @@ fn compose_request_system_prompt(
             default_rules: notia_backend_core::DEFAULT_AGENT_RULES.to_string(),
             synchronize_default_prompt: false,
         },
-    )?;
+    )
+}
+
+/// Messages of the conversation whose people the prompt keeps: the last ones.
+const NAMED_PEOPLE_MESSAGES: usize = 6;
+
+/// Text of the last messages of the person and the assistant.
+fn recent_conversation_text(request: &AgentRequest) -> String {
+    use notia_backend_core::MessageRole;
+    let messages = request.messages.iter().filter(|message| matches!(message.role, MessageRole::User | MessageRole::Assistant)).collect::<Vec<_>>();
+    messages[messages.len().saturating_sub(NAMED_PEOPLE_MESSAGES)..].iter().map(|message| message.content.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// Builds the system prompt once per request from the embedded defaults and
+/// the library's `.agent` files through the core prompt policy.
+fn compose_request_system_prompt(
+    app: &AppHandle,
+    request: &AgentRequest,
+    visible_tools: &[notia_backend_core::ToolDefinition],
+) -> Result<String, BackendError> {
+    let mut parts = request_prompt_parts(app, request)?;
+    // Only the optional parts the routing call chose (the people the
+    // conversation names stay).
+    if let Some(chosen) = &request.prompt_contexts {
+        notia_backend_core::keep_chosen_contexts(&mut parts, chosen, &recent_conversation_text(request));
+    }
     let format = notia_backend_core::response_format_for_channel(&request.context.channel);
     parts.rules = parts
         .rules
@@ -1116,6 +1141,8 @@ impl<'a, T: AgentProvider> AuthoritativePromptProvider<'a, T> {
             context: request.context.clone(),
             messages,
             tools: request.tools.clone(),
+            without_thinking: false,
+            classifying: false,
         })
     }
 }
@@ -1201,6 +1228,11 @@ struct TauriBackendToolExecutor {
     /// task, an AI node that only reads): it runs only the scripts marked
     /// `readonly: true` and the workflows that only read.
     read_only_scripts: bool,
+    /// The saved app chat of the request (`AgentRequest::origin_chat`).
+    origin_chat: Option<String>,
+    /// The task whose phase runs (`AgentRequest::ai_task`), which its task
+    /// tools read when the call names none.
+    ai_task: Option<String>,
     /// Who runs the workflows this request runs, and where their
     /// confirmations go.
     workflow_runs: WorkflowRunSource,
@@ -1239,6 +1271,12 @@ impl WorkflowRunSource {
 impl TauriBackendToolExecutor {
     fn supported_tool_names() -> &'static [&'static str] {
         &[
+            "wiki_list_pages",
+            "wiki_read_page",
+            "wiki_search",
+            "wiki_edit_page",
+            "wiki_write_page",
+            "wiki_create_page",
             "request_user_clarification",
             "request_user_confirmation",
             "search_web",
@@ -1445,6 +1483,7 @@ impl TauriBackendToolExecutor {
             "control_gym_session",
             "log_gym_workout",
             "delete_gym_workout",
+            "update_gym_workout",
             "save_gym_exercise",
             "delete_gym_exercise",
             "save_gym_equipment",
@@ -1479,6 +1518,9 @@ impl TauriBackendToolExecutor {
             "add_meeting_notes",
             "set_meeting_ai_context",
             "correct_meeting_transcript",
+            "list_saved_meetings",
+            "rename_meeting_speakers",
+            "identify_meeting_speakers",
             "list_gmail_messages",
             "read_gmail_message",
             "list_gmail_labels",
@@ -1696,7 +1738,7 @@ impl TauriBackendToolExecutor {
             .or_else(|| call.arguments.get("edit"))
             .cloned()
             .ok_or_else(|| BackendError::invalid_input("La edición Markdown necesita una operación."))?;
-        let operation = serde_json::from_value(operation_value).map_err(invalid_markdown_operation)?;
+        let operation = markdown_operation(operation_value)?;
         Ok(MarkdownEditRequest {
             operation_id: call.id.clone(),
             locator,
@@ -1736,19 +1778,27 @@ impl TauriBackendToolExecutor {
         let Some(edits) = arguments.get("edits").and_then(Value::as_array) else {
             return Ok(None);
         };
-        if !edits.iter().all(|edit| edit.get("path").is_some()) {
+        if !edits.iter().any(|edit| edit.get("path").is_some()) {
             return Ok(None);
         }
+        // The error names the edit that failed, so the model fixes only it.
+        let numbered = |index: usize, error: BackendError| {
+            BackendError::new(error.code, format!("Edición {} de {}: {}", index + 1, edits.len(), error.message), error.retryable)
+        };
         let edits = edits
             .iter()
-            .map(|edit| {
+            .enumerate()
+            .map(|(index, edit)| {
+                if edit.get("path").is_none() {
+                    return Err(numbered(index, BackendError::invalid_input("le falta path. Cada edición es {path, operation: {type, payload}}.")));
+                }
                 let operation = edit
                     .get("operation")
                     .cloned()
-                    .ok_or_else(|| BackendError::invalid_input("Cada edición necesita una operación."))?;
+                    .ok_or_else(|| numbered(index, BackendError::invalid_input("le falta operation {type, payload}.")))?;
                 Ok(notia_backend_core::MarkdownDocumentEdit {
-                    locator: Self::locator(context, edit)?,
-                    operation: serde_json::from_value(operation).map_err(invalid_markdown_operation)?,
+                    locator: Self::locator(context, edit).map_err(|error| numbered(index, error))?,
+                    operation: markdown_operation(operation).map_err(|error| numbered(index, error))?,
                 })
             })
             .collect::<Result<Vec<_>, BackendError>>()?;
@@ -1775,8 +1825,10 @@ impl TauriBackendToolExecutor {
                     .get("request")
                     .cloned()
                     .unwrap_or_else(|| call.arguments.clone());
-                serde_json::from_value::<MultiDocumentMarkdownEditRequest>(value).map_err(|_| {
-                    BackendError::invalid_input("La edición multi-documento no es válida.")
+                serde_json::from_value::<MultiDocumentMarkdownEditRequest>(value).map_err(|error| {
+                    BackendError::invalid_input(format!(
+                        "La edición multi-documento no es válida ({error}). Usá edits: [{{path, operation: {{type, payload}}}}], una por cambio; la misma ruta puede repetirse."
+                    ))
                 })?
             }
         };
@@ -2859,7 +2911,10 @@ impl TauriBackendToolExecutor {
         if changed {
             crate::agent_knowledge::schedule_organization(&self.app, &context.library_id);
         }
-        Ok(json!({ "changed": changed }))
+        // The text as it was kept (spaces joined), so the turn can tell what
+        // is written without reading the file again.
+        let saved = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        Ok(json!({ "changed": changed, "saved": saved, "chars": saved.chars().count() }))
     }
 
     /// The agent files of `.agent/memory` are written only for the owner
@@ -2914,10 +2969,6 @@ impl TauriBackendToolExecutor {
         } else {
             (images::generate_job(&call.arguments, seed)?, None)
         };
-        // A local chat model shares the GPU: Ollama reloads it for the next reply.
-        if let Some(url) = local_ollama_url(&self.app, &context.library_id) {
-            crate::image_generation::release_ollama_gpu(&url);
-        }
         crate::image_generation::generate(&self.app, &self.control, &context.request_id, job, reference)
     }
 
@@ -3109,6 +3160,10 @@ impl ToolExecutor for TauriBackendToolExecutor {
                 ],
             }));
         }
+        if notia_backend_core::public_spaces::assistant::is_wiki_write_tool(&call.name) {
+            // The text it changes in the page, or the new page.
+            return crate::public_spaces::assistant_preview(&self.app, context, &call.id, &call.name, &call.arguments).map(Some);
+        }
         if notia_backend_core::mail_tools::is_mail_write_tool(&call.name) {
             // Reading the messages it touches lets the person check them; an
             // unknown id or label goes back to the model.
@@ -3223,7 +3278,7 @@ impl ToolExecutor for TauriBackendToolExecutor {
         if notia_backend_core::meeting_tools::is_meeting_write_tool(&call.name) {
             // Each correction with how many times it changes the transcript;
             // without this the chat got a confirmation with nothing to show.
-            let detail = crate::meeting::preview_agent_tool(&self.app, &call.name, &call.arguments)?;
+            let detail = crate::meeting::preview_agent_tool(&self.app, &context.library_id, &call.name, &call.arguments)?;
             return Ok(Some(MutationPreview {
                 operation_id: call.id.clone(),
                 summary: detail.lines().next().unwrap_or("Cambiar la reunión").to_string(),
@@ -3641,7 +3696,8 @@ impl ToolExecutor for TauriBackendToolExecutor {
                         .and_then(Value::as_array)
                         .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
                         .unwrap_or_default(),
-                )?;
+                )?
+                .with_category(call.arguments.get("category").and_then(Value::as_str))?;
                 match self
                     .web_search_tracker
                     .lock()
@@ -3664,25 +3720,15 @@ impl ToolExecutor for TauriBackendToolExecutor {
                     }
                     WebSearchReservation::New => {}
                 }
-                let settings = provider_settings_for_library(
-                    &self.app,
-                    &self.app.state::<BackendRuntimeState>(),
-                    &context.library_id,
-                )?;
-                let response = crate::backend_ollama::search_web(
-                    &self.app,
-                    &crate::services::ai_service::AiHttpSettings {
-                        ollama_url: settings.ollama_url,
-                        api_key: settings.api_key,
-                    },
-                    &request.query,
-                    request.max_results,
-                    &self.control,
-                )
-                .map_err(|error| match error.code {
-                    BackendErrorCode::Cancelled | BackendErrorCode::Timeout | BackendErrorCode::InvalidInput => error,
-                    _ => BackendError::new(BackendErrorCode::ProviderUnavailable, "El proveedor de búsqueda no está disponible.", true),
+                let base_url = notia_backend_core::device_preferences::searxng_base_url(
+                    &crate::device_preferences::section(&self.app, "webSearch"),
+                );
+                let search = request.clone();
+                let response = crate::async_wait::wait_with_control(&self.control, async move {
+                    crate::services::web_search_service::search(&base_url, &search).await
                 })?;
+                let answers = response.answers.clone();
+                let unresponsive = response.unresponsive_engines.clone();
                 let results = response
                     .results
                     .into_iter()
@@ -3703,13 +3749,21 @@ impl ToolExecutor for TauriBackendToolExecutor {
                         })
                     })
                     .collect::<Vec<_>>();
-                json!({
+                let mut data = json!({
                     "ok": true,
                     "changed": false,
                     "searchedQuery": request.query,
+                    "category": request.category,
                     "consistency": if results.len() < 2 { "insufficient" } else { "mixed" },
                     "results": results,
-                })
+                });
+                if !answers.is_empty() {
+                    data["directAnswers"] = json!(answers);
+                }
+                if !unresponsive.is_empty() {
+                    data["unresponsiveEngines"] = json!(unresponsive);
+                }
+                data
             }
             // Telegram and scheduled runs have no open view: that is the
             // answer, not a failure.
@@ -4187,7 +4241,11 @@ impl ToolExecutor for TauriBackendToolExecutor {
                     month.clone(),
                 )
                 .map_err(Self::finance_error)?;
-                json!({ "month": month, "movements": result.transactions })
+                let total = result.transactions.len();
+                match finance_agent_inputs::filtered_movements(result.transactions, &call.arguments) {
+                    Ok(movements) => json!({ "month": month, "monthTotal": total, "matched": movements.len(), "movements": movements }),
+                    Err(error) => error.to_value(),
+                }
             }
             "list_finance_records" => {
                 let entity = Self::text(&call.arguments, "entity");
@@ -4230,7 +4288,61 @@ impl ToolExecutor for TauriBackendToolExecutor {
                         self.finance_context(context)?,
                         Self::finance_period(&call.arguments, "period", false)?,
                     ).map_err(Self::finance_error)?),
-                    _ => return Err(BackendError::invalid_input("La entidad financiera no está disponible en el backend.")),
+                    "installment_plans" => serde_json::to_value(crate::finance_records::finance_list_installment_plans(
+                        self.app.clone(),
+                        self.finance_context(context)?,
+                    ).map_err(Self::finance_error)?),
+                    // The installments of a plan, or those due in a month.
+                    "installments" => {
+                        let month = Self::finance_period(&call.arguments, "month", false)?;
+                        let installments = crate::finance_records::finance_list_installments(
+                            self.app.clone(),
+                            crate::finance_records::ListInstallmentsPayload {
+                                context: self.finance_context(context)?,
+                                plan_id: Self::optional_text(&call.arguments, "planId"),
+                            },
+                        ).map_err(Self::finance_error)?;
+                        serde_json::to_value(
+                            installments
+                                .into_iter()
+                                .filter(|installment| month.as_deref().is_none_or(|month| installment.due_date.starts_with(month)))
+                                .collect::<Vec<_>>(),
+                        )
+                    }
+                    "purchases" | "salaries" | "credit_card_statements" | "price_history" => {
+                        let payload = crate::finance_records::ListPeriodPayload {
+                            context: self.finance_context(context)?,
+                            from: Self::optional_text(&call.arguments, "from"),
+                            to: Self::optional_text(&call.arguments, "to"),
+                            merchant_id: Self::optional_text(&call.arguments, "merchantId"),
+                            product_id: Self::optional_text(&call.arguments, "productId"),
+                        };
+                        match entity.as_str() {
+                            "purchases" => serde_json::to_value(crate::finance_records::finance_list_purchases(self.app.clone(), payload).map_err(Self::finance_error)?),
+                            "salaries" => serde_json::to_value(crate::finance_records::finance_list_salaries(self.app.clone(), payload).map_err(Self::finance_error)?),
+                            "credit_card_statements" => serde_json::to_value(
+                                crate::finance_records::finance_list_credit_card_statements(self.app.clone(), payload).map_err(Self::finance_error)?,
+                            ),
+                            _ => serde_json::to_value(crate::finance_records::finance_list_price_history(self.app.clone(), payload).map_err(Self::finance_error)?),
+                        }
+                    }
+                    "merchants" => serde_json::to_value(crate::finance_records::finance_list_merchants(
+                        self.app.clone(),
+                        crate::finance_records::ListCatalogPayload {
+                            context: self.finance_context(context)?,
+                            search: Self::optional_text(&call.arguments, "query"),
+                            limit: Some(500),
+                        },
+                    ).map_err(Self::finance_error)?),
+                    "artifacts" => serde_json::to_value(crate::services::finance_extraction::list_finance_artifacts(
+                        self.app.clone(),
+                        self.finance_context(context)?,
+                    ).map_err(Self::finance_error)?),
+                    other => {
+                        return Err(BackendError::invalid_input(format!(
+                            "La entidad «{other}» no se lee con list_finance_records: usá accounts, categories, movements, services, service_occurrences, service_invoices, installment_plans, installments, purchases, salaries, credit_card_statements, price_history, merchants o artifacts; el ahorro está en get_finance_dashboard."
+                        )))
+                    }
                 }
                 .map_err(|_| invalid_result())?;
                 let items = items.as_array().cloned().unwrap_or_default();
@@ -4305,7 +4417,7 @@ impl ToolExecutor for TauriBackendToolExecutor {
                 // está» is not read as «no se buscó».
                 let note = |found: bool, what: &str| match (&search, found) {
                     (Some(search), false) => Some(format!(
-                        "Ningún {what} tiene «{search}» en su nombre. La búsqueda mira solo los nombres de los {what}s guardados desde tickets; un gasto cargado sin ticket no crea {what}s (buscalo con list_finance_movements)."
+                        "Ningún {what} tiene «{search}» en su nombre. La búsqueda mira solo los nombres de los {what}s guardados desde tickets; un gasto cargado sin ticket no crea {what}s (buscalo con list_finance_movements). Uno nuevo se crea solo al guardar el ticket con create_finance_purchase, con el nombre tal como figura."
                     )),
                     _ => None,
                 };
@@ -4826,7 +4938,26 @@ impl ToolExecutor for TauriBackendToolExecutor {
                     })?;
                 // The tab may name it with backslashes or its whole folder.
                 let root = self.library_location(context).ok().map(|(root, _)| root).filter(|root| !root.is_empty());
+                // A tab whose path is not one of the library (another mount
+                // of the same folder, a copy) is found by its file name when
+                // only one document has it.
+                let by_name = || {
+                    let stem = active.name.trim().trim_end_matches(".md").trim_end_matches(".MD").to_string();
+                    let hits = reader
+                        .search_documents(&DocumentSearchRequest {
+                            library_id: context.library_id.clone(),
+                            query: String::new(),
+                            titles: vec![stem],
+                            tags: Vec::new(),
+                            kind: None,
+                            offset: 0,
+                            limit: 20,
+                        })
+                        .ok()?;
+                    notia_backend_core::library_tools::only_named(&hits.items, &active.name)
+                };
                 let active_path = notia_backend_core::library_tools::workspace_logical_path(&active.path, root.as_deref())
+                    .or_else(by_name)
                     .ok_or_else(|| {
                         BackendError::invalid_input(format!(
                             "El documento activo «{}» no está en la biblioteca con una ruta que Notia pueda leer: buscalo por su nombre con las herramientas de la biblioteca y leelo con read_library_documents.",
@@ -5016,8 +5147,20 @@ impl ToolExecutor for TauriBackendToolExecutor {
                 &call.arguments,
             )?,
             name if crate::recipes::is_recipe_tool(name) => {
-                crate::recipes::execute_tool(&self.app, &context.library_id, &call.id, name, &call.arguments, &self.request_images)
-                    .map_err(crate::recipes::tool_error)?
+                let mut value = crate::recipes::execute_tool(&self.app, &context.library_id, &call.id, name, &call.arguments, &self.request_images)
+                    .map_err(crate::recipes::tool_error)?;
+                if name == "update_recipe" {
+                    let recipe_id = value.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let meals = crate::health::meals_with_recipe(&self.app, &Self::health_context(context), &recipe_id);
+                    if let (false, Some(object)) = (meals.is_empty(), value.as_object_mut()) {
+                        object.insert("mealsWithRecipe".to_string(), Value::Array(meals));
+                        object.insert(
+                            "note".to_string(),
+                            json!("Estas comidas de Salud se cargaron con la receta y conservan sus valores de antes. Si el cambio afecta lo que comió, ofrecé ajustarlas con update_meal (description o valores)."),
+                        );
+                    }
+                }
+                value
             }
             name if crate::ai_actions::is_ai_action_tool(name) => {
                 let database = self.ai_actions_database(context)?;
@@ -5025,7 +5168,7 @@ impl ToolExecutor for TauriBackendToolExecutor {
                     .map_err(crate::ai_actions::tool_error)?
             }
             name if crate::ai_task_runner::is_ai_task_tool(name) => {
-                crate::ai_task_runner::execute_tool(&self.app, context, name, &call.arguments)?
+                crate::ai_task_runner::execute_tool(&self.app, context, name, &call.arguments, self.origin_chat.as_deref(), self.ai_task.as_deref())?
             }
             name if crate::routine_tools::is_routine_tool(name) => crate::routine_tools::execute_tool(
                 &self.app,
@@ -5043,6 +5186,9 @@ impl ToolExecutor for TauriBackendToolExecutor {
                 crate::meeting::execute_agent_tool(&self.app, &context.library_id, name, &call.arguments)?
             }
             "get_weather" => crate::weather::execute_tool(&self.app, &context.library_id, &call.arguments)?,
+            name if notia_backend_core::public_spaces::assistant::is_wiki_tool(name) => {
+                crate::public_spaces::assistant_tool(&self.app, context, name, &call.arguments)?
+            }
             _ => {
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
@@ -5063,7 +5209,7 @@ impl ToolExecutor for TauriBackendToolExecutor {
         Ok(ToolResult {
             call_id: call.id.clone(),
             ok: reported_ok,
-            changed: reported_changed.unwrap_or(reported_ok) && (crate::routine_tools::is_routine_write_tool(&call.name) || crate::ai_actions::is_ai_action_write_tool(&call.name) || crate::ai_task_runner::is_ai_task_write_tool(&call.name) || crate::recipes::is_recipe_write_tool(&call.name) || crate::health::is_health_write_tool(&call.name) || crate::gym::is_gym_write_tool(&call.name) || crate::agenda_tools::is_agenda_write_tool(&call.name) || notia_backend_core::meeting_tools::is_meeting_write_tool(&call.name) || notia_backend_core::mail_tools::is_mail_write_tool(&call.name) || notia_backend_core::terminal::is_terminal_tool(&call.name) || matches!(
+            changed: reported_changed.unwrap_or(reported_ok) && (notia_backend_core::public_spaces::assistant::is_wiki_write_tool(&call.name) || crate::routine_tools::is_routine_write_tool(&call.name) || crate::ai_actions::is_ai_action_write_tool(&call.name) || crate::ai_task_runner::is_ai_task_write_tool(&call.name) || crate::recipes::is_recipe_write_tool(&call.name) || crate::health::is_health_write_tool(&call.name) || crate::gym::is_gym_write_tool(&call.name) || crate::agenda_tools::is_agenda_write_tool(&call.name) || notia_backend_core::meeting_tools::is_meeting_write_tool(&call.name) || notia_backend_core::mail_tools::is_mail_write_tool(&call.name) || notia_backend_core::terminal::is_terminal_tool(&call.name) || matches!(
                 call.name.as_str(),
                 "create_library_note"
                     | "replace_library_document"
@@ -5372,8 +5518,16 @@ pub(crate) fn execute_backend_request(
         crate::workflows::describe_workflows(app, &request.context.library_id, &mut request.tools);
     } else if fresh_run {
         let routed = route_turn_areas(app, state, &request);
+        if let Some(title) = routed.as_ref().and_then(|routed| routed.task.clone()) {
+            match answer_with_ai_task(app, state, registry, &request, &title) {
+                Ok(response) => return Ok(BackendResponseEnvelope { protocol_version, response }),
+                // The turn goes on as usual: the agent may still create it.
+                Err(error) => log::warn!("[notia:router] no se pudo crear la Tarea IA del pedido ({:?})", error.code),
+            }
+        }
         request.thinking = routed.as_ref().and_then(|routed| routed.thinking);
         request.conversational = routed.as_ref().is_some_and(|routed| routed.conversational);
+        request.prompt_contexts = routed.as_ref().and_then(|routed| routed.contexts.clone());
         // The agent the router chose answers the whole run, also when it resumes.
         if let Some(agent) = routed.as_ref().and_then(|routed| routed.agent.clone()) {
             request.prompt_name = Some(agent);
@@ -5388,22 +5542,27 @@ pub(crate) fn execute_backend_request(
     let provider_settings = provider_settings_for_library(app, state, &request.context.library_id)?;
     // The same model checks the replies that only announce a step, so the
     // agent keeps working instead of stopping on them.
-    let continuation_judge = notia_backend_core::continuation::ContinuationJudge(Arc::new(quick_provider(app, &provider_settings)?));
-    let provider = OllamaAgentProvider::with_transport(
-        OllamaProviderConfig::new(
-            crate::services::ai_service::AiHttpSettings {
-                ollama_url: provider_settings.ollama_url,
-                api_key: provider_settings.api_key,
-            },
-            provider_settings.model,
+    let continuation_judge = notia_backend_core::continuation::ContinuationJudge(Arc::new(quick_provider(&provider_settings)?));
+    let provider = AiAgentProvider::with_transport(
+        AiProviderConfig::new(
+            provider_settings.http(),
+            provider_settings.model.clone(),
             // A conversational turn answers without thinking.
-            if request.thinking == Some(false) { Value::Bool(false) } else { provider_settings.think },
+            if request.thinking == Some(false) { Value::Bool(false) } else { provider_settings.think.clone() },
         )?
-        .with_image_model(provider_settings.image_model),
-        platform_ollama_transport(app),
+        .with_image_model(provider_settings.image_model.clone()),
+        OpenCodeTransport::new(),
     );
     let mut options = AgentRuntimeOptions::default();
     options.continuation_judge = Some(continuation_judge);
+    // Where someone watches the thinking live (the app's chats, Meeting and
+    // the phases of an AI task), it shows from the first round, not only
+    // after the first tool result.
+    options.stream_every_round = request.ai_task.is_some()
+        || matches!(request.context.channel, notia_backend_core::BackendChannel::App | notia_backend_core::BackendChannel::Meeting);
+    // When the agent lacks tools mid-run, the routing model picks the areas
+    // for what it needs and the run continues with them.
+    options.area_router = Some(notia_backend_core::area_router::AreaRouter(Arc::new(quick_provider(&provider_settings.clone().for_routing())?)));
     // The operations the library turned off in Configuración → IA →
     // Confirmaciones run without asking, as with «Confirmar todos».
     options.auto_confirmed_tools = crate::library_config::read_library_config(app, &request.context.library_id)
@@ -5419,6 +5578,8 @@ pub(crate) fn execute_backend_request(
         ToolCatalogProjection::PublishedTaskManager
     } else if matches!(request.context.scope, BackendScope::Graph) {
         ToolCatalogProjection::ReadOnly
+    } else if matches!(request.context.scope, BackendScope::Wiki) {
+        ToolCatalogProjection::Wiki
     } else {
         ToolCatalogProjection::Full
     };
@@ -5445,6 +5606,8 @@ pub(crate) fn execute_backend_request(
         read_only_scripts: request.ai_task.as_ref().is_some_and(|turn| !turn.phase.writes())
             || request.workflow_node.as_ref().is_some_and(|turn| turn.tools != notia_backend_core::workflows::ToolMode::Write),
         workflow_runs: WorkflowRunSource::of(&request),
+        origin_chat: request.origin_chat.clone(),
+        ai_task: request.ai_task.as_ref().map(|turn| turn.task_id.clone()),
     };
     let revisions = TauriRevisionPort { app: app.clone() };
     let interactions = state.interactions(Some(&revisions));
@@ -5511,45 +5674,40 @@ pub(crate) fn execute_backend_request(
     })
 }
 
-/// Provider settings from the `ia` section of a library configuration.
+/// Provider settings from the `ia` section of a library configuration:
+/// OpenCode Go's credential, models and thinking.
 fn provider_settings_from_config(config: &Value) -> Result<BackendProviderSettings, BackendError> {
+    use notia_backend_core::ai_settings::AiSettingsInput;
     let ia = config.get("ia").cloned().unwrap_or(Value::Null);
-    let text = |key: &str| ia.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
-    let (ollama_url, model) = (text("ollamaUrl"), text("selectedModel"));
-    if ollama_url.is_empty() || model.is_empty() {
-        return Err(BackendError::new(
-            BackendErrorCode::ProviderUnavailable,
-            "Configurá la URL de Ollama y el modelo en Configuración.",
-            false,
-        ));
+    let settings = AiSettingsInput::from_library(&ia).normalize();
+    if !settings.is_complete() {
+        return Err(missing_provider());
     }
-    let think = if ia.get("thinkingEnabled").and_then(Value::as_bool) != Some(false) {
-        Value::String(ia.get("thinkingLevel").and_then(Value::as_str).unwrap_or("medium").to_string())
+    let think = if settings.thinking_enabled {
+        Value::String(settings.thinking_level.as_str().to_string())
     } else {
         Value::Bool(false)
     };
     Ok(BackendProviderSettings {
-        ollama_url,
-        model,
-        image_model: text("imageModel"),
-        routing_model: text("routingModel"),
-        api_key: text("apiKey"),
+        model: settings.selected_model,
+        image_model: settings.image_model,
+        routing_model: settings.routing_model,
+        api_key: settings.api_key,
         think,
     })
 }
 
-/// Provider of one library: its saved AI settings (URL, model, credential and
-/// thinking), so a run never uses the credential of another library. The
-/// runtime-wide settings are only a fallback for a library without them.
-/// The library's Ollama endpoint when it runs on this computer (and so on
-/// its GPU); `None` for ollama.com and other hosts.
-pub(crate) fn local_ollama_url(app: &AppHandle, library_id: &str) -> Option<String> {
-    let state = app.state::<BackendRuntimeState>();
-    let url = provider_settings_for_library(app, state.inner(), library_id).ok()?.ollama_url;
-    let host = url.split("://").nth(1)?.split(['/', ':']).next()?.to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1").then_some(url)
+fn missing_provider() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::ProviderUnavailable,
+        "Configurá la API key y el modelo de OpenCode Go en Configuración → IA.",
+        false,
+    )
 }
 
+/// Provider of one library: its saved AI settings (credential, models and
+/// thinking), so a run never uses the credential of another library. The
+/// runtime-wide settings are only a fallback for a library without them.
 fn provider_settings_for_library(
     app: &AppHandle,
     state: &BackendRuntimeState,
@@ -5564,13 +5722,7 @@ fn provider_settings_for_library(
         .lock()
         .map_err(|_| internal_error("No se pudo leer la configuración del proveedor backend."))?
         .clone()
-        .ok_or_else(|| {
-            BackendError::new(
-                BackendErrorCode::ProviderUnavailable,
-                "Configurá la URL de Ollama y el modelo en Configuración.",
-                false,
-            )
-        })
+        .ok_or_else(missing_provider)
 }
 
 /// Longest wait for the routing call; a slower model leaves the choice to
@@ -5593,8 +5745,8 @@ fn route_turn_areas(app: &AppHandle, state: &BackendRuntimeState, request: &Agen
         with_agent_choice, with_prompt_choice, RouterMessage, MAX_ROUTER_IMAGES,
     };
     use notia_backend_core::{BackendMessage, MessageRole};
-    // The published board only reaches its tickets.
-    if matches!(request.context.persistence_policy, PersistencePolicy::PublishedNoMemory) {
+    // The published board only reaches its tickets, and a wiki's chat its pages.
+    if matches!(request.context.persistence_policy, PersistencePolicy::PublishedNoMemory) || request.context.scope == BackendScope::Wiki {
         return None;
     }
     let routes_areas = needs_routing(&request.tools);
@@ -5636,42 +5788,131 @@ fn route_turn_areas(app: &AppHandle, state: &BackendRuntimeState, request: &Agen
         Some(choice) => with_agent_choice(system, &choice.agents, &choice.current, &choice.rules),
         None => system,
     };
+    // A large piece of work asked in a chat becomes an AI task.
+    let offers_task = offers_ai_task(request);
+    let system = if offers_task { notia_backend_core::tool_routing::with_task_choice(system) } else { system };
+    // The optional parts of the system prompt this turn would carry: the
+    // router keeps only those the request needs.
+    let contexts = request_prompt_parts(app, request)
+        .map(|parts| notia_backend_core::optional_contexts(&parts, &request.context))
+        .unwrap_or_default();
+    let offered_contexts = contexts.iter().map(|context| context.id.clone()).collect::<Vec<_>>();
+    let system = notia_backend_core::tool_routing::with_context_choice(system, &contexts);
     // The routing model decides; with images, the image model reads them.
     let decision = provider_settings_for_library(app, state, &request.context.library_id)
-        .and_then(|settings| complete_with(app, settings.for_routing(), request.context.clone(), &system, &user, last_images, ROUTING_TIMEOUT))
-        .map(|answer| parse_router_answer(&answer, &offered))
+        .and_then(|settings| complete_with(settings.for_routing(), request.context.clone(), &system, &user, last_images, ROUTING_TIMEOUT, true))
+        .map(|answer| parse_router_answer(&answer, &offered, &offered_contexts))
         .unwrap_or_default();
     let (areas, source) = match decision.areas.clone() {
         Some(areas) => (areas, "modelo"),
         None => (fallback_areas(&last_text, &offered, with_attachments, home), "palabras"),
     };
     let conversational = offers_conversation && decision.conversational == Some(true);
+    let task = (offers_task && decision.is_task(&last_text) && !conversational)
+        .then(|| notia_backend_core::ai_tasks::turn::title_from_turn(decision.task_title.as_deref(), &last_text));
     // Another agent only when the answer names one of the offered agents.
     let agent = agent_choice
         .as_ref()
         .and_then(|choice| chosen_agent(decision.agent.as_deref(), &choice.agents).filter(|chosen| *chosen != choice.current));
     log::info!(
-        "[notia:router] áreas {:?} elegidas por {source}; thinking {:?}; prompt {}; agente {}",
+        "[notia:router] áreas {:?} elegidas por {source}; contextos {:?}; thinking {:?}; prompt {}; agente {}; tarea {} (fuentes {:?})",
         areas.iter().map(|area| area.id()).collect::<Vec<_>>(),
+        decision.contexts,
         decision.thinking,
         if conversational { "conversacional" } else { "default" },
         match (&agent, &agent_choice) {
             (Some(agent), _) => agent.as_str(),
             (None, Some(choice)) => choice.current.as_str(),
             (None, None) => "fijo",
-        }
+        },
+        task.is_some(),
+        decision.task_sources
     );
-    Some(RoutedTurn { areas: routes_areas.then(|| area_ids(&areas)), thinking: decision.thinking, conversational, agent })
+    Some(RoutedTurn {
+        areas: routes_areas.then(|| area_ids(&areas)),
+        contexts: decision.contexts,
+        thinking: decision.thinking,
+        conversational,
+        agent,
+        task,
+    })
+}
+
+/// Whether the routing call may turn the request into an AI task: a
+/// message the Owner wrote in a chat of the app or on Telegram, with memory
+/// and the AI task tools, and without attachments (the task does not see
+/// them). Runs Notia starts by itself, task phases and workflow nodes never.
+fn offers_ai_task(request: &AgentRequest) -> bool {
+    let last_has_attachments = request
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == notia_backend_core::MessageRole::User)
+        .is_some_and(|message| !message.images.is_empty() || !message.attachments.is_empty());
+    matches!(request.context.channel, notia_backend_core::BackendChannel::App | notia_backend_core::BackendChannel::Telegram)
+        && request.context.actor.is_library_owner()
+        && request.context.persistence_policy == PersistencePolicy::Persistent
+        && request.ai_task.is_none()
+        && request.workflow_node.is_none()
+        && !request.autonomous
+        && request.scheduled_action.is_none()
+        && request.webhook_call.is_none()
+        && request.tools.iter().any(|tool| tool.name == "create_ai_task")
+        && !last_has_attachments
+}
+
+/// Answers the turn by creating the AI task the router asked for, without
+/// running the agent: the task plans and works the request step by step.
+fn answer_with_ai_task(
+    app: &AppHandle,
+    state: &BackendRuntimeState,
+    registry: &LibraryBindingRegistry,
+    request: &AgentRequest,
+    title: &str,
+) -> Result<BackendResponse, BackendError> {
+    use notia_backend_core::ai_tasks::turn::{created_reply, goal_from_turn, TurnMessage};
+    use notia_backend_core::MessageRole;
+    // A retried request answers what it answered: never a second task.
+    if let Some(response) = state.journal.load_response(&request.context, &request.idempotency_key)? {
+        return Ok(BackendResponse::Result { response });
+    }
+    let messages = request
+        .messages
+        .iter()
+        .filter(|message| matches!(message.role, MessageRole::User | MessageRole::Assistant))
+        .map(|message| TurnMessage { from_user: message.role == MessageRole::User, content: message.content.as_str() })
+        .collect::<Vec<_>>();
+    let goal = goal_from_turn(&messages).ok_or_else(|| BackendError::invalid_input("No hay un pedido para la tarea."))?;
+    let (task, runs_here) = crate::ai_task_runner::create_from_turn(app, &request.context, title, &goal, request.origin_chat.as_deref())?;
+    let telegram = request.context.channel == notia_backend_core::BackendChannel::Telegram;
+    let response = AgentResponse {
+        request_id: request.context.request_id.clone(),
+        changed: true,
+        rounds: 0,
+        response: notia_backend_core::formatting::channel_response(created_reply(&task.title, telegram, runs_here)),
+        tool_results: Vec::new(),
+    };
+    state.journal.store_request(request)?;
+    state.journal.store_response(&request.context, &request.idempotency_key, &response)?;
+    state.journal.persist_record(app, registry, &request.context, &request.idempotency_key)?;
+    schedule_turn_reflection(app, state, &request.context, &request.idempotency_key, None);
+    log::info!("[notia:router] el pedido quedó como Tarea IA");
+    Ok(BackendResponse::Result { response })
 }
 
 /// What the routing call decided for a fresh run.
 struct RoutedTurn {
     /// `None` when the tools span a single area: they are offered as is.
     areas: Option<Vec<String>>,
+    /// Optional parts of the system prompt the turn reads; `None` reads them all.
+    contexts: Option<Vec<String>>,
     thinking: Option<bool>,
     conversational: bool,
     /// The agent of `.agent/promps` the router chose instead of the current one.
     agent: Option<String>,
+    /// The title of the AI task the request becomes, when the router judged
+    /// it a large piece of work (`offers_ai_task`).
+    task: Option<String>,
 }
 
 /// The agents the routing call chooses among.
@@ -5748,7 +5989,7 @@ pub(crate) fn complete_text(
         scope: BackendScope::Library,
         persistence_policy: PersistencePolicy::EphemeralNoMemory,
     };
-    complete_with(app, settings, context, system, user, Vec::new(), timeout)
+    complete_with(settings, context, system, user, Vec::new(), timeout, false)
 }
 
 /// Like [`complete_text`], with images (base64) for the model to look at.
@@ -5770,7 +6011,7 @@ pub(crate) fn complete_with_images(
         scope: BackendScope::Library,
         persistence_policy: PersistencePolicy::EphemeralNoMemory,
     };
-    complete_with(app, settings, context, system, user, images, timeout)
+    complete_with(settings, context, system, user, images, timeout, false)
 }
 
 /// Decides what to do with a message sent while a request of the same chat
@@ -5799,7 +6040,7 @@ pub(crate) fn classify_interrupt(
         ..context.clone()
     };
     let decided = provider_settings_for_library(app, state.inner(), &context.library_id)
-        .and_then(|settings| complete_with(app, settings, context, &system, &user, Vec::new(), INTERRUPT_TIMEOUT))
+        .and_then(|settings| complete_with(settings, context, &system, &user, Vec::new(), INTERRUPT_TIMEOUT, false))
         .ok()
         .and_then(|answer| parse_interrupt_answer(&answer));
     let (decision, source) = match decided {
@@ -5813,34 +6054,29 @@ pub(crate) fn classify_interrupt(
 /// Provider for short calls without tools or thinking: titles, memories and
 /// the checks that run beside the agent. A call with images goes to the
 /// image model.
-fn quick_provider(app: &AppHandle, settings: &BackendProviderSettings) -> Result<OllamaAgentProvider, BackendError> {
-    Ok(OllamaAgentProvider::with_transport(
-        OllamaProviderConfig::new(
-            crate::services::ai_service::AiHttpSettings {
-                ollama_url: settings.ollama_url.clone(),
-                api_key: settings.api_key.clone(),
-            },
-            settings.model.clone(),
-            Value::Bool(false),
-        )?
-        .with_image_model(settings.image_model.clone()),
-        platform_ollama_transport(app),
+fn quick_provider(settings: &BackendProviderSettings) -> Result<AiAgentProvider, BackendError> {
+    Ok(AiAgentProvider::with_transport(
+        AiProviderConfig::new(settings.http(), settings.model.clone(), Value::Bool(false))?
+            .with_image_model(settings.image_model.clone()),
+        OpenCodeTransport::new(),
     ))
 }
 
 /// One completion without tools, without thinking, within `timeout`; the
-/// `images` go with the user message.
+/// `images` go with the user message. `classifying`: the routing call, at a
+/// low temperature (at the model's temperature 1, a 9B model gave six
+/// different routes for the same message, once even «conversación»).
 #[allow(clippy::too_many_arguments)]
 fn complete_with(
-    app: &AppHandle,
     settings: BackendProviderSettings,
     context: BackendRequestContext,
     system: &str,
     user: &str,
     images: Vec<String>,
     timeout: std::time::Duration,
+    classifying: bool,
 ) -> Result<String, BackendError> {
-    let provider = quick_provider(app, &settings)?;
+    let provider = quick_provider(&settings)?;
     let message = |role, content: &str| notia_backend_core::ProviderMessage {
         role,
         content: content.to_string(),
@@ -5855,6 +6091,8 @@ fn complete_with(
             notia_backend_core::ProviderMessage { images, ..message(notia_backend_core::ProviderMessageRole::User, user) },
         ],
         tools: Vec::new(),
+        without_thinking: false,
+        classifying,
     };
     let control = RequestControl::new(Some(timeout));
     use notia_backend_core::AgentProvider as _;
@@ -6011,18 +6249,29 @@ fn task_mutation_summary(
     }
 }
 
-/// Images of the last message of the person: its images and the pages of
-/// its image attachments, in order.
+/// Images of the person's message: its images and the pages of its image
+/// attachments, in order. The photo and its text often arrive as separate
+/// messages (Telegram, 2026-11-21): when the last one has none, the images
+/// are those of the person's messages right before it, with no answer of
+/// the agent in between.
 fn last_user_images(request: &AgentRequest) -> Vec<crate::recipes::MessageImage> {
-    let Some(message) = request.messages.iter().rev().find(|message| message.role == notia_backend_core::MessageRole::User) else {
-        return Vec::new();
+    let images_of = |message: &notia_backend_core::BackendMessage| {
+        let attached = message
+            .attachments
+            .iter()
+            .filter(|attachment| attachment.kind == notia_backend_core::chat_attachments::MessageAttachmentKind::Image)
+            .flat_map(|attachment| attachment.pages.iter().take(1));
+        message.images.iter().chain(attached).map(|base64| crate::recipes::MessageImage { base64: base64.clone() }).collect::<Vec<_>>()
     };
-    let attached = message
-        .attachments
+    request
+        .messages
         .iter()
-        .filter(|attachment| attachment.kind == notia_backend_core::chat_attachments::MessageAttachmentKind::Image)
-        .flat_map(|attachment| attachment.pages.iter().take(1));
-    message.images.iter().chain(attached).map(|base64| crate::recipes::MessageImage { base64: base64.clone() }).collect()
+        .rev()
+        .skip_while(|message| message.role != notia_backend_core::MessageRole::User)
+        .take_while(|message| message.role == notia_backend_core::MessageRole::User)
+        .map(images_of)
+        .find(|images| !images.is_empty())
+        .unwrap_or_default()
 }
 
 /// Image attachments of the conversation, by the reference the model was
@@ -6065,6 +6314,21 @@ fn invalid_result() -> BackendError {
         "El backend no pudo serializar el resultado de la tool.",
         true,
     )
+}
+
+/// A Markdown operation of a tool call. Some models send it, or its
+/// `payload`, as JSON text instead of an object (2026-11-28): the text is
+/// read as the object it holds.
+fn markdown_operation<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, BackendError> {
+    let as_object = |value: Value| match value {
+        Value::String(text) => serde_json::from_str::<Value>(&text).ok().filter(Value::is_object).map_or(Value::String(text), |parsed| parsed),
+        other => other,
+    };
+    let mut value = as_object(value);
+    if let Some(payload) = value.get_mut("payload") {
+        *payload = as_object(payload.take());
+    }
+    serde_json::from_value(value).map_err(invalid_markdown_operation)
 }
 
 /// The reason serde gives (an unknown type, a missing field) tells the model
@@ -6186,6 +6450,20 @@ fn request_identity(request: &BackendRequest) -> (&BackendRequestContext, &str) 
 mod tests {
     use super::TauriBackendToolExecutor;
 
+    /// «invalid type: string» (2026-11-28): the operation or its payload
+    /// came as JSON text.
+    #[test]
+    fn a_markdown_operation_sent_as_json_text_is_read() {
+        use notia_backend_core::MarkdownOperation;
+        use serde_json::json;
+        let expected = MarkdownOperation::SetFrontmatter { key: "estado".into(), value: "listo".into() };
+        let whole = json!("{\"type\": \"setFrontmatter\", \"payload\": {\"key\": \"estado\", \"value\": \"listo\"}}");
+        assert_eq!(super::markdown_operation::<MarkdownOperation>(whole).expect("operation"), expected);
+        let payload = json!({ "type": "setFrontmatter", "payload": "{\"key\": \"estado\", \"value\": \"listo\"}" });
+        assert_eq!(super::markdown_operation::<MarkdownOperation>(payload).expect("operation"), expected);
+        assert!(super::markdown_operation::<MarkdownOperation>(json!("no es json")).is_err());
+    }
+
     #[test]
     fn document_tools_report_the_notes_they_wrote() {
         use serde_json::json;
@@ -6198,6 +6476,75 @@ mod tests {
         assert!(super::changed_document_paths(None).is_empty());
         assert!(super::is_document_write_tool("apply_markdown_edit"));
         assert!(!super::is_document_write_tool("save_finance_account"));
+    }
+
+    /// «Revisá las últimas meet y volcalo en el task manager» (2026-12-04):
+    /// only a message the Owner wrote in a chat, with memory and the task
+    /// tools and without attachments, may become an AI task.
+    #[test]
+    fn only_the_owners_chat_requests_may_become_an_ai_task() {
+        use notia_backend_core::{
+            AgentRequest, BackendActor, BackendChannel, BackendMessage, BackendRequestContext, BackendScope, MessageRole,
+            PersistencePolicy, ToolDefinition, OWNER_LIBRARY_USER_ID,
+        };
+        let tool = |name: &str| ToolDefinition {
+            name: name.into(),
+            description: String::new(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            scopes: vec![BackendScope::Library],
+            read_only: false,
+            requires_confirmation: true,
+        };
+        let request = AgentRequest {
+            context: BackendRequestContext {
+                request_id: "request-1".into(),
+                library_id: "library-1".into(),
+                actor: BackendActor { library_user_id: OWNER_LIBRARY_USER_ID.into(), external_identity: None },
+                channel: BackendChannel::Telegram,
+                scope: BackendScope::Library,
+                persistence_policy: PersistencePolicy::Persistent,
+            },
+            messages: vec![BackendMessage {
+                role: MessageRole::User,
+                content: "Revisá las últimas meet y volcalo en el task manager".into(),
+                images: Vec::new(),
+                attachments: Vec::new(),
+            }],
+            snapshot: None,
+            tools: vec![tool("create_ai_task")],
+            attachments: Vec::new(),
+            idempotency_key: "key-1".into(),
+            prompt_name: None,
+            tool_access: Default::default(),
+            library_search: true,
+            autonomous: false,
+            scheduled_action: None,
+            webhook_call: None,
+            tool_areas: None,
+            thinking: None,
+            conversational: false,
+            prompt_contexts: None,
+            origin_chat: None,
+            fixed_prompt: false,
+            ai_task: None,
+            workflow_node: None,
+        };
+        assert!(super::offers_ai_task(&request));
+        let mut app_chat = request.clone();
+        app_chat.context.channel = BackendChannel::App;
+        assert!(super::offers_ai_task(&app_chat));
+
+        let refused = |change: &dyn Fn(&mut AgentRequest)| {
+            let mut changed = request.clone();
+            change(&mut changed);
+            !super::offers_ai_task(&changed)
+        };
+        assert!(refused(&|request| request.context.actor.library_user_id = "user-2".into()));
+        assert!(refused(&|request| request.context.persistence_policy = PersistencePolicy::EphemeralNoMemory));
+        assert!(refused(&|request| request.context.channel = BackendChannel::Meeting));
+        assert!(refused(&|request| request.autonomous = true));
+        assert!(refused(&|request| request.tools.clear()));
+        assert!(refused(&|request| request.messages[0].images.push("QUJD".into())));
     }
 
     /// Telegram, 2026-10-02: a lunch photo sent at 17:00 rode along with
@@ -6220,6 +6567,7 @@ mod tests {
             extracted_text: None,
             page_count: None,
         };
+        let photo_again = photo.clone();
         let said = |role, content: &str, attachments| BackendMessage { role, content: content.into(), images: Vec::new(), attachments };
         let drawn = MessageAttachment { name: "imagen-2026-10-13-01-30-00.png".into(), media_type: "image/png".into(), pages: vec!["UE5H".into()], ..photo.clone() };
         let history = vec![
@@ -6251,12 +6599,21 @@ mod tests {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            prompt_contexts: None,
+            origin_chat: None,
             fixed_prompt: false,
             ai_task: None,
             workflow_node: None,
         };
         let later = request("¿Me pasás la rutina de hoy?");
         assert!(super::last_user_images(&later).is_empty());
+        // A photo and then its text, with no answer in between, is the
+        // same request: the photo is the turn's (2026-11-21).
+        let mut split = request("Cargalo como almuerzo");
+        let text = split.messages.pop().expect("text");
+        split.messages.push(said(MessageRole::User, "", vec![photo_again.clone()]));
+        split.messages.push(text);
+        assert_eq!(super::last_user_images(&split).len(), 1);
         // The images the agent drew can be edited or put in a note too.
         assert_eq!(
             super::conversation_images(&later),
@@ -6305,6 +6662,8 @@ mod tests {
             live_status: false,
             read_only_scripts: false,
             workflow_runs: super::WorkflowRunSource { trigger: notia_backend_core::workflows::run::RunTrigger::Chat, approvals: crate::workflows::ApprovalChannel::Panel, chain: Vec::new() },
+            origin_chat: None,
+            ai_task: None,
             request_images: Vec::new(),
             attachment_images: vec![("telegram-AgAC_1.jpg".into(), photo)],
         };
@@ -6325,7 +6684,7 @@ mod tests {
                 round: 1,
             };
             let preview = executor.preview(&context, &call).expect("preview").expect("a preview");
-            let decision = ConfirmationDecision {
+            let decision = ConfirmationDecision { expired: false,
                 operation_id: preview.operation_id.clone(),
                 accepted: true,
                 hunk_ids: Vec::new(),
@@ -6347,7 +6706,7 @@ mod tests {
             round: 1,
         };
         let preview = executor.preview(&context, &call).expect("preview").expect("a preview");
-        let decision = ConfirmationDecision {
+        let decision = ConfirmationDecision { expired: false,
             operation_id: preview.operation_id.clone(),
             accepted: true,
             hunk_ids: Vec::new(),
@@ -6363,7 +6722,7 @@ mod tests {
     }
 
     /// The Telegram request of 2026-10-14: fix one sentence of a meeting note.
-    /// Ollama reads tool arguments as `float64`, so every number the model
+    /// Models read tool arguments as `float64`, so every number the model
     /// sends back goes through one.
     #[test]
     fn the_agent_fixes_a_sentence_of_a_note_from_telegram() {
@@ -6405,6 +6764,8 @@ mod tests {
             live_status: false,
             read_only_scripts: false,
             workflow_runs: super::WorkflowRunSource { trigger: notia_backend_core::workflows::run::RunTrigger::Chat, approvals: crate::workflows::ApprovalChannel::Panel, chain: Vec::new() },
+            origin_chat: None,
+            ai_task: None,
             request_images: Vec::new(),
             attachment_images: Vec::new(),
         };
@@ -6496,6 +6857,8 @@ mod tests {
             live_status: false,
             read_only_scripts: false,
             workflow_runs: super::WorkflowRunSource { trigger: notia_backend_core::workflows::run::RunTrigger::Chat, approvals: crate::workflows::ApprovalChannel::Panel, chain: Vec::new() },
+            origin_chat: None,
+            ai_task: None,
             request_images: Vec::new(),
             attachment_images: Vec::new(),
         };
@@ -6574,6 +6937,8 @@ mod tests {
             live_status: false,
             read_only_scripts: false,
             workflow_runs: super::WorkflowRunSource { trigger: notia_backend_core::workflows::run::RunTrigger::Chat, approvals: crate::workflows::ApprovalChannel::Panel, chain: Vec::new() },
+            origin_chat: None,
+            ai_task: None,
             request_images: Vec::new(),
             attachment_images: Vec::new(),
         };
@@ -6600,7 +6965,7 @@ mod tests {
             ] }),
             round: 1,
         };
-        let accept = |preview: &MutationPreview| ConfirmationDecision {
+        let accept = |preview: &MutationPreview| ConfirmationDecision { expired: false,
             operation_id: preview.operation_id.clone(),
             accepted: true,
             hunk_ids: Vec::new(),
@@ -6842,6 +7207,17 @@ mod tests {
     fn every_mail_tool_of_the_catalog_has_an_adapter() {
         for tool in notia_backend_core::mail_tools::mail_tool_contracts() {
             assert!(TauriBackendToolExecutor::supported_tool_names().contains(&tool.name.as_str()), "{}", tool.name);
+        }
+    }
+
+    /// A meeting tool missing here never reaches the model: a task asked to
+    /// name the speakers of the saved meetings could not list them and
+    /// wrote notes instead (2026-12-04).
+    #[test]
+    fn every_meeting_tool_of_the_catalog_has_an_adapter() {
+        let meeting = notia_backend_core::meeting_tools::MEETING_READ_TOOLS.iter().chain(notia_backend_core::meeting_tools::MEETING_WRITE_TOOLS.iter());
+        for name in meeting {
+            assert!(TauriBackendToolExecutor::supported_tool_names().contains(name), "{name}");
         }
     }
 

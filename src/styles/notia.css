@@ -158,7 +158,81 @@
   --color-rosa: #db2777;
 }
 
-.notia-theme-dark {
+/* Cyberpunk: dark, near-black with a red tint, neon red as the accent and
+   cyan, yellow, magenta and green as the secondary accents. Every rule that
+   is not keyed on `.notia-theme-light` reads it as a dark theme. */
+.notia-theme-cyberpunk {
+  --color-app-bg: #0b0608;
+  --color-app-text: #f5e6e8;
+  --color-titlebar-bg: #140a0d;
+  --color-border-strong: #5a1e2a;
+  --color-surface-tab: #1e0e13;
+  --color-border-soft: #3d1a22;
+  --color-tab-text: #f5e6e8;
+  --color-titlebar-center: #f5e6e8;
+  --color-icon-muted: #a07a82;
+  --color-hover-surface: #3d1a22;
+  --color-row-hover: rgba(255, 0, 60, 0.07);
+  --color-on-accent: #0b0608;
+  --color-hover-text: #f5e6e8;
+  --color-close-hover-bg: #ff003c;
+  --color-close-hover-text: #0b0608;
+  --color-sidebar-bg: #140a0d;
+  --color-accent-text: #ff003c;
+  --color-accent-bg: rgba(255, 0, 60, 0.14);
+  --color-scrollbar: #5a1e2a;
+  --color-tree-hover: #1e0e13;
+  --color-tree-selected: #3d1a22;
+  --color-focus-ring: #00f0ff;
+  --color-tree-chevron: #a07a82;
+  --color-tree-folder: #fcee0a;
+  --color-footer-text: #f5e6e8;
+  --color-menu-shadow: rgba(0, 0, 0, 0.6);
+  --color-menu-text: #f5e6e8;
+  --color-menu-hover-bg: #3d1a22;
+  --color-menu-hover-text: #ffffff;
+  --color-subtle-text: #a07a82;
+  --color-main-bg: #0b0608;
+  --color-modal-backdrop: rgba(5, 2, 3, 0.7);
+  --color-modal-bg: #140a0d;
+  --color-modal-shadow: rgba(255, 0, 60, 0.18);
+  --color-heading-text: #f5e6e8;
+  --color-body-text: #f5e6e8;
+  --color-card-bg: #1e0e13;
+  --color-menu-panel-bg: #140a0d;
+  --color-muted-text: #a07a82;
+  --color-menu-panel-hover-bg: #3d1a22;
+  --color-path-text: #ff003c;
+  --color-active-border: #ff003c;
+  --color-active-item-bg: rgba(255, 0, 60, 0.16);
+  --color-icon-new-note: #2bff88;
+  --color-icon-new-folder: #fcee0a;
+  --color-icon-graph-view: #ff003c;
+  --color-icon-chat: #00f0ff;
+  --color-graph-bg: #0b0608;
+  --color-graph-edge: #4a1f28;
+  --color-graph-node: #ff003c;
+  --color-graph-node-border: #00f0ff;
+  --color-graph-label: #f5e6e8;
+  --color-graph-edge-glow: rgba(255, 0, 60, 0.32);
+  --color-graph-node-glow-connected: rgba(255, 0, 60, 0.45);
+  --color-graph-node-glow-hub: rgba(0, 240, 255, 0.5);
+  --color-graph-node-glow-isolated: rgba(252, 238, 10, 0.34);
+  --color-graph-search-accent: #fcee0a;
+  --color-graph-search-glow: rgba(252, 238, 10, 0.5);
+  --notia-milkdown-handle-ink: #a07a82;
+  --color-coral: #ff5c33;
+  --color-amber: #fcee0a;
+  --color-periwinkle: #00f0ff;
+  --color-sage: #2bff88;
+  --color-violet: #b26bff;
+  --color-gold: #e8a33d;
+  --color-slate: #6e5a61;
+  --color-rosa: #ff2cdf;
+}
+
+.notia-theme-dark,
+.notia-theme-cyberpunk {
   color-scheme: dark;
 }
 

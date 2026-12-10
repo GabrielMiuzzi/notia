@@ -17,7 +17,7 @@ import { AiTaskEphemeralChat } from './AiTaskEphemeralChat'
 import { setAiTaskChatFocus } from '../services/aiTaskChatFocus'
 
 const LIBRARY = { id: 'lib-1', name: 'gaia', path: 'C:/gaia' }
-const PREFERENCES = { apiKey: 'k' } as AiPreferences
+const PREFERENCES: AiPreferences = { opencodeApiKey: 'k', opencodeModel: '', thinkingEnabled: true, thinkingLevel: 'medium' }
 
 function focusOn(taskId: string, node: string | null, nodeLabel: string) {
   act(() => setAiTaskChatFocus({ libraryId: 'lib-1', taskId, taskTitle: `Tarea ${taskId}`, node, nodeLabel }))
@@ -71,5 +71,26 @@ describe('AiTaskEphemeralChat', () => {
     focusOn('t2', null, 'Toda la tarea')
     expect(screen.queryByText('Listo, se lo pasé al Ejecutor.')).toBeNull()
     expect(screen.getByText('Preguntá o corregí la tarea')).toBeTruthy()
+  })
+
+  it('keeps the turn running on another tab and the task when the view lets go of it', async () => {
+    let finish: (value: unknown) => void = () => undefined
+    callBackend.mockImplementation((command: string) => command === 'ai_chat_send'
+      ? new Promise((resolve) => { finish = resolve })
+      : Promise.resolve(undefined))
+    const view = render(<AiTaskEphemeralChat aiPreferences={PREFERENCES} library={LIBRARY} onClose={() => undefined} />)
+    focusOn('t1', null, 'Toda la tarea')
+    send('¿Qué hiciste en el paso 2?')
+    await waitFor(() => expect(callBackend).toHaveBeenCalledWith('ai_chat_send', expect.anything()))
+
+    // Another tab: the chat is hidden and the tasks view lets go of the task.
+    view.rerender(<AiTaskEphemeralChat aiPreferences={PREFERENCES} library={LIBRARY} onClose={() => undefined} hidden />)
+    act(() => setAiTaskChatFocus(null))
+    await act(async () => finish({ answer: 'Moví tres tarjetas.', dataChanged: false }))
+
+    view.rerender(<AiTaskEphemeralChat aiPreferences={PREFERENCES} library={LIBRARY} onClose={() => undefined} />)
+    expect(await screen.findByText('Moví tres tarjetas.')).toBeTruthy()
+    expect(screen.getByText('Tarea t1')).toBeTruthy()
+    expect(callBackend).not.toHaveBeenCalledWith('ai_chat_cancel', expect.anything())
   })
 })

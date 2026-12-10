@@ -34,9 +34,8 @@ describe('meetingEphemeralChatRuntime', () => {
     }
     const answer = await runMeetingEphemeralChatReply({
       aiPreferences: {
-        ollamaUrl: 'http://localhost:11434',
-        apiKey: '',
-        selectedModel: 'qwen3:test',
+        opencodeApiKey: '',
+        opencodeModel: 'glm-5.3',
         thinkingEnabled: false,
         thinkingLevel: 'medium',
       },
@@ -70,7 +69,7 @@ describe('meetingEphemeralChatRuntime', () => {
     const controller = new AbortController()
     controller.abort()
     await runMeetingEphemeralChatReply({
-      aiPreferences: { ollamaUrl: '', apiKey: '', selectedModel: '', thinkingEnabled: false, thinkingLevel: 'medium' },
+      aiPreferences: { opencodeApiKey: '', opencodeModel: '', thinkingEnabled: false, thinkingLevel: 'medium' },
       library: { id: 'library-1', name: 'Vault', path: 'C:/vault' } as never,
       transcript: '',
       prompt: 'Hola',

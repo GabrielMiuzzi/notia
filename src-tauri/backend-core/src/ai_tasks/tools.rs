@@ -255,7 +255,15 @@ pub fn guidance_summary(task: &AiTask, guidance: &Guidance) -> String {
 /// The task a call names in `task`: by id, or by exact title without
 /// caring about case or accents.
 pub fn resolve_task<'a>(tasks: &'a [AiTask], arguments: &Value) -> Result<&'a AiTask, BackendError> {
-    let reference = text(arguments, "task").ok_or_else(|| BackendError::invalid_input("Falta task: el id o el título de la tarea."))?;
+    resolve_task_in(tasks, arguments, None)
+}
+
+/// Like [`resolve_task`]; inside a phase of a task (`own`, its id), a call
+/// without `task` names that same task.
+pub fn resolve_task_in<'a>(tasks: &'a [AiTask], arguments: &Value, own: Option<&str>) -> Result<&'a AiTask, BackendError> {
+    let reference = text(arguments, "task")
+        .or_else(|| own.map(str::to_string))
+        .ok_or_else(|| BackendError::invalid_input("Falta task: el id o el título de la tarea."))?;
     if let Some(task) = tasks.iter().find(|task| task.id == reference) {
         return Ok(task);
     }
@@ -263,7 +271,13 @@ pub fn resolve_task<'a>(tasks: &'a [AiTask], arguments: &Value) -> Result<&'a Ai
     let matches = tasks.iter().filter(|task| fold(task.title.trim()) == wanted).collect::<Vec<_>>();
     match matches.as_slice() {
         [task] => Ok(task),
-        [] => Err(BackendError::new(BackendErrorCode::NotFound, "No hay una tarea con ese id o título; consultalas con list_ai_tasks.", false)),
+        // A task is kept a week after its last change: an id from older
+        // thoughts may name one already deleted.
+        [] => Err(BackendError::new(
+            BackendErrorCode::NotFound,
+            "No hay una tarea con ese id o título: las tareas se borran una semana después de su último cambio, así que si el id viene de un pensamiento viejo ya no existe. Consultá las vigentes con list_ai_tasks y no vuelvas a pedir ese id.",
+            false,
+        )),
         several => Err(BackendError::invalid_input(format!(
             "Hay {} tareas con ese título; usá su id: {}.",
             several.len(),

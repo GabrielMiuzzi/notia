@@ -26,7 +26,7 @@ use crate::server::http::{
 };
 use crate::server::rate::RateWindows;
 
-use super::owner;
+use super::{assistant, owner};
 use super::PublicSpacesState;
 
 pub(super) const AVAILABLE: bool = true;
@@ -42,6 +42,7 @@ const SIGN_INS_PER_MINUTE: usize = 10;
 /// app window allows (as the headless server's interface).
 const OWNER_PAGE_SECURITY: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const SITE_ENTRY: &str = "public-space.html";
+const ASSISTANT_STREAM_ROUTE: &str = "/api/owner/assistant/stream";
 /// The page runs only its own scripts; images may come from the web.
 const PAGE_SECURITY: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const XGRAPH_FRAME_ENTRY: &str = "public-space-xgraph.html";
@@ -170,13 +171,31 @@ fn serve(mut stream: TcpStream, server: &Server) {
             Ok(request) => {
                 let local = local_peer && names_this_computer(&request, server.port);
                 let owner = local && owner::is_signed_in(&server.app, &server.id, session_token(&request, server.port));
-                route(server, &request, Caller { local, owner })
+                let caller = Caller { local, owner };
+                // The Owner's AI chat answers in lines while the agent works.
+                if let Some(space) = assistant_stream_space(server, &request, caller) {
+                    assistant::serve_stream(&mut stream, &server.app, &space, http_body(&request));
+                    return;
+                }
+                route(server, &request, caller)
             }
             Err(_) => text_response("400 Bad Request", "Solicitud inválida."),
         }
     };
     let _ = stream.write_all(&reply);
     let _ = stream.flush();
+}
+
+/// The space whose AI chat the request streams: the Owner's, signed in from
+/// this computer, with a change of this site. Any other request, also one
+/// to that route that fails these checks, goes through `route_owner`.
+fn assistant_stream_space(server: &Server, request: &[u8], caller: Caller) -> Option<crate::backend::public_spaces::PublicSpace> {
+    let (method, path) = request_line_parts(request)?;
+    let streams = method == "POST" && path == ASSISTANT_STREAM_ROUTE;
+    if !(streams && caller.owner && is_same_site_change(request, server.port)) {
+        return None;
+    }
+    super::space(&server.app, &server.id).filter(|space| space.enabled)
 }
 
 /// Whether the request names this computer and this port in `Host`: a page
@@ -288,8 +307,14 @@ fn route_owner(server: &Server, request: &[u8], method: &str, path: &str, caller
         ("POST", "/api/owner/publish") => reply(body(request).and_then(|payload| owner::publish(app, &space, payload))),
         ("POST", "/api/owner/create") => reply(body(request).and_then(|payload| owner::create(app, &space, payload))),
         ("POST", "/api/owner/delete") => reply(body(request).and_then(|payload| owner::delete(app, &space, payload))),
+        ("POST", "/api/owner/delete-folder") => reply(body(request).and_then(|payload| owner::delete_folder(app, &space, payload))),
+        ("POST", "/api/owner/move") => reply(body(request).and_then(|payload| owner::move_page(app, &space, payload))),
         ("POST", "/api/owner/merge") => reply(body(request).and_then(|payload| owner::merge(app, &space, payload))),
         ("POST", "/api/owner/discard") => reply(body(request).and_then(|payload| owner::discard(app, &space, payload))),
+        ("GET", "/api/owner/assistant") => json_response("200 OK", assistant::history(app, &space)),
+        ("POST", "/api/owner/assistant/answer") => reply(body(request).and_then(|payload| assistant::control(app, &space, payload, false))),
+        ("POST", "/api/owner/assistant/cancel") => reply(body(request).and_then(|payload| assistant::control(app, &space, payload, true))),
+        ("POST", "/api/owner/assistant/clear") => reply(assistant::clear(app, &space)),
         ("POST", "/api/owner/invoke") => reply(body::<serde_json::Value>(request).and_then(|input| {
             let command = input.get("command").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
             owner::invoke(app, &space, &command, input.get("args").unwrap_or(&serde_json::Value::Null))

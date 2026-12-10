@@ -1,5 +1,6 @@
 //! Preferences of this device (not of a library): the Task Manager
-//! publication server and the local voice models. The adapter stores them in
+//! publication server, the local voice models and the SearXNG server of the
+//! web search. The adapter stores them in
 //! the app data directory; these rules make every stored value valid.
 
 use serde_json::{json, Map, Value};
@@ -13,6 +14,11 @@ const MAX_BOARDS: usize = 200;
 /// notes use the pen colors too.
 pub const PEN_COLORS: [&str; 6] = ["ink", "teal", "blue", "red", "orange", "yellow"];
 const PEN_SIDE_BUTTON: [&str; 3] = ["eraser", "select", "none"];
+/// SearXNG server of the web search: the one of `docker-projects/searxng`
+/// listens on this computer's port 8888.
+pub const DEFAULT_SEARXNG_HOST: &str = "localhost";
+pub const DEFAULT_SEARXNG_PORT: u64 = 8_888;
+const MAX_HOST_CHARS: usize = 253;
 
 fn text(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string()
@@ -113,7 +119,63 @@ pub fn normalize_device_preferences(value: &Value) -> Value {
         "publicSpaces": crate::public_spaces::normalize_public_spaces(&section("publicSpaces")),
         "background": normalize_background(&section("background")),
         "meetingSecondPass": normalize_meeting_second_pass(&section("meetingSecondPass")),
+        "webSearch": normalize_web_search(&section("webSearch")),
     })
+}
+
+/// SearXNG server of the web search: host (a name or an IP, without
+/// scheme, port or path), port and whether it is served over https. What
+/// the person pasted whole (`http://192.168.1.20:8888/`) is split into its
+/// parts; anything else invalid takes the default.
+pub fn normalize_web_search(value: &Value) -> Value {
+    let raw = text(value, "host");
+    let (https_typed, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) => (scheme.eq_ignore_ascii_case("https"), rest),
+        None => (false, raw.as_str()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, typed_port) = split_port(authority);
+    let host = host.to_ascii_lowercase();
+    let host = if valid_host(&host) { host } else { DEFAULT_SEARXNG_HOST.to_string() };
+    let port = value
+        .get("port")
+        .and_then(Value::as_u64)
+        .or(typed_port)
+        .filter(|port| (1..=65_535).contains(port))
+        .unwrap_or(DEFAULT_SEARXNG_PORT);
+    let https = value.get("https").and_then(Value::as_bool).unwrap_or(https_typed);
+    json!({ "host": host, "port": port, "https": https })
+}
+
+/// `host` and the port typed after it (`localhost:8888`, `[::1]:8888`).
+fn split_port(authority: &str) -> (&str, Option<u64>) {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => (host, Some(port)),
+        _ => (authority, None),
+    };
+    (host, port.and_then(|port| port.parse().ok()))
+}
+
+/// A host name, an IPv4 address or an IPv6 address in brackets.
+fn valid_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    !host.is_empty()
+        && host.len() <= MAX_HOST_CHARS
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// `scheme://host:port` of the SearXNG server a `webSearch` section names.
+pub fn searxng_base_url(section: &Value) -> String {
+    let settings = normalize_web_search(section);
+    let scheme = if settings["https"] == true { "https" } else { "http" };
+    format!("{scheme}://{}:{}", settings["host"].as_str().unwrap_or(DEFAULT_SEARXNG_HOST), settings["port"])
 }
 
 /// «Mejorar las reuniones en la computadora» (Android copies): a meeting's
@@ -166,6 +228,24 @@ mod tests {
             json!({ "color": "ink", "thickness": 16, "smoothing": 0, "pressure": false, "palmRejection": true, "penOnly": true, "sideButton": "none" })
         );
         assert_eq!(normalize_device_preferences(&Value::Null)["pen"]["thickness"], 4);
+    }
+
+    #[test]
+    fn the_searxng_server_takes_a_valid_host_and_port() {
+        assert_eq!(normalize_device_preferences(&Value::Null)["webSearch"], json!({ "host": "localhost", "port": 8888, "https": false }));
+        let typed = |value: Value| normalize_web_search(&value);
+        assert_eq!(typed(json!({ "host": " 192.168.1.20 ", "port": 8080 })), json!({ "host": "192.168.1.20", "port": 8080, "https": false }));
+        // A whole address is split into its parts; the port field wins.
+        assert_eq!(typed(json!({ "host": "https://Buscador.Casa:9443/search?q=x" })), json!({ "host": "buscador.casa", "port": 9443, "https": true }));
+        assert_eq!(typed(json!({ "host": "localhost:9000", "port": 8888 }))["port"], 8888);
+        assert_eq!(typed(json!({ "host": "[::1]:8888" }))["host"], "[::1]");
+        for invalid in ["", "user@host", "host name", "-host", "a..b", "[zz]"] {
+            assert_eq!(typed(json!({ "host": invalid }))["host"], "localhost", "{invalid}");
+        }
+        assert_eq!(typed(json!({ "port": 0 }))["port"], 8888);
+        assert_eq!(typed(json!({ "port": 70000 }))["port"], 8888);
+        assert_eq!(searxng_base_url(&json!({ "host": "searx.lan", "port": 80, "https": true })), "https://searx.lan:80");
+        assert_eq!(searxng_base_url(&Value::Null), "http://localhost:8888");
     }
 
     #[test]

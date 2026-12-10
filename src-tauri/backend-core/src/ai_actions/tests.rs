@@ -276,6 +276,15 @@ fn the_clock_runs_what_is_due_and_skips_what_was_lost() {
     assert!(plan_action(&hourly, std::slice::from_ref(&done), Some(at_14), at_14 + 60_000).is_empty());
     let at_15 = at("2026-09-28", "15:00");
     assert_eq!(plan_action(&hourly, &[done], Some(at_15 - 1), at_15 + 1), [Planned::Skip { scheduled_for_ms: at_15, reason: scheduler::SKIP_OVERLAP }]);
+    // A manual run that just finished: the hour is not repeated.
+    let mut manual = run("m", &hourly, at_15 - 5 * 60_000, RunStatus::Success, RunTrigger::Manual, at_15 - 5 * 60_000);
+    manual.finished_at_ms = Some(at_15 - 3 * 60_000);
+    assert_eq!(
+        plan_action(&hourly, std::slice::from_ref(&manual), Some(at_15 - 1), at_15 + 1),
+        [Planned::Skip { scheduled_for_ms: at_15, reason: scheduler::SKIP_JUST_RAN }]
+    );
+    manual.finished_at_ms = Some(at_15 - 20 * 60_000);
+    assert_eq!(plan_action(&hourly, &[manual], Some(at_15 - 1), at_15 + 1), [Planned::Run { scheduled_for_ms: at_15 }]);
     hourly.enabled = false;
     assert!(plan_action(&hourly, &[], None, at_15).is_empty());
 
@@ -355,7 +364,10 @@ fn the_prompts_explain_the_run_and_silence_never_mutes_a_reminder() {
         test: true,
         recent_messages: vec!["El que madruga…".into()],
         previous_run: Some("hoy 14:00".into()),
+        sent_today: vec!["09:00 «Saludo»: Buen día".into()],
     });
+    assert!(guidance.contains("otras acciones") && guidance.contains("- 09:00 «Saludo»: Buen día"));
+    assert!(guidance.contains("si no pide negritas, listas ni emoji, no los uses"));
     assert!(guidance.contains("terminó hoy 14:00") && guidance.contains("cambió desde entonces"));
     assert!(guidance.contains("- El que madruga…") && guidance.contains("Pendiente de antes"));
     assert!(guidance.contains("«Registrar gastos»") && guidance.contains("[SIN_MENSAJE]") && guidance.contains("add_agent_thought"));
@@ -369,6 +381,7 @@ fn the_prompts_explain_the_run_and_silence_never_mutes_a_reminder() {
         test: false,
         recent_messages: Vec::new(),
         previous_run: None,
+        sent_today: Vec::new(),
     });
     assert!(!reminder.contains("últimas ejecuciones") && !reminder.contains("ejecución anterior"));
     assert!(!reminder.contains("create_ai_task"));

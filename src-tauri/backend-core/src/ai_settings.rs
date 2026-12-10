@@ -1,25 +1,18 @@
-//! AI provider preferences and model capabilities.
+//! AI provider preferences.
 //!
-//! The settings screen sends what the person typed; this module normalizes
-//! it (endpoint, model, thinking), describes what each model can do from the
-//! provider's capabilities (with name-based hints where the provider does
-//! not report them) and holds the prompts of the one-shot AI tasks.
+//! Notia's AI runs on OpenCode Go. The settings screen sends what the person
+//! typed; this module normalizes it (credential, models, thinking) and holds
+//! the prompts of the one-shot AI tasks. What each model can do comes from
+//! OpenCode Go's model list.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::BackendError;
 
-pub const DEFAULT_OLLAMA_URL: &str = "https://ollama.com";
-
-/// Endpoints of older versions that meant "use the default provider".
-const LEGACY_DEFAULT_URLS: [&str; 5] = [
-    "http://127.0.0.1:8000",
-    "http://127.0.0.1:9991",
-    "http://127.0.0.1:9991/api",
-    "http://localhost:9991",
-    "http://localhost:9991/api",
-];
+/// OpenCode Go's inference API: chat at `/openai/v1/chat/completions`,
+/// models at `/v1/models`, the plan's usage at `/v1/usage`.
+pub const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,22 +37,21 @@ fn default_true() -> bool {
     true
 }
 
-/// Provider preferences as the settings screen edits them.
+/// Provider preferences as the settings screen edits them. The names are
+/// the library configuration's (`ia.opencodeApiKey`, `ia.opencodeModel`…).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettingsInput {
-    #[serde(default)]
-    pub ollama_url: String,
-    #[serde(default)]
+    #[serde(default, rename = "opencodeApiKey")]
     pub api_key: String,
-    #[serde(default)]
+    #[serde(default, rename = "opencodeModel")]
     pub selected_model: String,
     /// Model of the calls that carry images; empty uses `selected_model`.
-    #[serde(default)]
+    #[serde(default, rename = "opencodeImageModel")]
     pub image_model: String,
     /// Model of the routing call, the first one of each turn; empty uses
     /// `selected_model`.
-    #[serde(default)]
+    #[serde(default, rename = "opencodeRoutingModel")]
     pub routing_model: String,
     #[serde(default = "default_true")]
     pub thinking_enabled: bool,
@@ -68,18 +60,21 @@ pub struct AiSettingsInput {
 }
 
 fn lenient_thinking_level<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ThinkingLevel, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    Ok(match value.as_str() {
+    Ok(thinking_level(Some(&Value::deserialize(deserializer)?)))
+}
+
+/// A stored thinking level; anything unknown is medium.
+fn thinking_level(value: Option<&Value>) -> ThinkingLevel {
+    match value.and_then(Value::as_str) {
         Some("low") => ThinkingLevel::Low,
         Some("high") => ThinkingLevel::High,
         _ => ThinkingLevel::Medium,
-    })
+    }
 }
 
-/// Normalized provider preferences.
+/// Normalized preferences: OpenCode Go's credential, models and thinking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSettings {
-    pub ollama_url: String,
     pub api_key: String,
     pub selected_model: String,
     pub image_model: String,
@@ -89,13 +84,27 @@ pub struct AiSettings {
 }
 
 impl AiSettingsInput {
+    /// The `ia` section of a library configuration, as preferences: field
+    /// by field, so one value of the wrong type loses only that field.
+    pub fn from_library(ia: &Value) -> Self {
+        let text = |key: &str| ia.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        Self {
+            api_key: text("opencodeApiKey"),
+            selected_model: text("opencodeModel"),
+            image_model: text("opencodeImageModel"),
+            routing_model: text("opencodeRoutingModel"),
+            thinking_enabled: ia.get("thinkingEnabled").and_then(Value::as_bool) != Some(false),
+            thinking_level: thinking_level(ia.get("thinkingLevel")),
+        }
+    }
+
     pub fn normalize(&self) -> AiSettings {
+        let trimmed = |value: &str| value.trim().to_string();
         AiSettings {
-            ollama_url: normalize_ollama_url(&self.ollama_url),
-            api_key: self.api_key.trim().to_string(),
-            selected_model: self.selected_model.trim().to_string(),
-            image_model: self.image_model.trim().to_string(),
-            routing_model: self.routing_model.trim().to_string(),
+            api_key: trimmed(&self.api_key),
+            selected_model: trimmed(&self.selected_model),
+            image_model: trimmed(&self.image_model),
+            routing_model: trimmed(&self.routing_model),
             thinking_enabled: self.thinking_enabled,
             thinking_level: self.thinking_level,
         }
@@ -106,21 +115,18 @@ impl AiSettings {
     /// What the window left empty, taken from the `ia` section of the
     /// library configuration: the window may not have read it yet (a copy
     /// that just synced) and Rust owns the configuration. Without a key, the
-    /// library's key comes with its URL, since a credential belongs to its
-    /// server; without a model, the library's models (general, images and
-    /// routing), which the window chose together.
+    /// library's key; without a model, the library's models (general, images
+    /// and routing), which the window chose together.
     pub fn completed_from_library(&self, ia: &Value) -> AiSettings {
-        let text = |key: &str| ia.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+        let library = AiSettingsInput::from_library(ia).normalize();
         let mut settings = self.clone();
-        let key = text("apiKey");
-        if settings.api_key.is_empty() && !key.is_empty() {
-            settings.api_key = key;
-            settings.ollama_url = normalize_ollama_url(&text("ollamaUrl"));
+        if settings.api_key.is_empty() {
+            settings.api_key = library.api_key;
         }
         if settings.selected_model.is_empty() {
-            settings.selected_model = text("selectedModel");
-            settings.image_model = text("imageModel");
-            settings.routing_model = text("routingModel");
+            settings.selected_model = library.selected_model;
+            settings.image_model = library.image_model;
+            settings.routing_model = library.routing_model;
         }
         settings
     }
@@ -136,60 +142,7 @@ impl AiSettings {
     }
 }
 
-/// `scheme://host[:port]` of an http(s) endpoint without credentials, or the
-/// default provider for anything else.
-pub fn normalize_ollama_url(value: &str) -> String {
-    let raw = value.trim();
-    if raw.is_empty() || LEGACY_DEFAULT_URLS.contains(&raw) {
-        return DEFAULT_OLLAMA_URL.to_string();
-    }
-    let Some((scheme, rest)) = raw.split_once("://") else {
-        return DEFAULT_OLLAMA_URL.to_string();
-    };
-    let scheme = scheme.to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return DEFAULT_OLLAMA_URL.to_string();
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace) {
-        return DEFAULT_OLLAMA_URL.to_string();
-    }
-    let normalized = format!("{scheme}://{}", authority.to_ascii_lowercase());
-    if LEGACY_DEFAULT_URLS.contains(&normalized.as_str()) {
-        DEFAULT_OLLAMA_URL.to_string()
-    } else {
-        normalized
-    }
-}
-
-fn contains_any(model: &str, tokens: &[&str]) -> bool {
-    let model = model.trim().to_lowercase();
-    !model.is_empty() && tokens.iter().any(|token| model.contains(token))
-}
-
-fn likely_vision(model: &str) -> bool {
-    contains_any(
-        model,
-        &["vision", "vl", "llava", "bakllava", "moondream", "minicpm-v", "gemma3", "gemma4", "gemini", "glm-ocr", "qwen3.5"],
-    )
-}
-
-fn likely_thinking(model: &str) -> bool {
-    contains_any(model, &["deepseek-r1", "gpt-oss", "qwen3", "qwq", "reasoning"])
-}
-
-fn likely_tools(model: &str) -> bool {
-    contains_any(
-        model,
-        &["qwen3.5", "qwen3.6", "gemma4", "granite4", "devstral", "hermes3", "llama3-groq-tool-use", "lfm2", "nemotron3"],
-    )
-}
-
-/// Models that take a thinking level instead of on/off.
-pub fn supports_thinking_levels(model: &str) -> bool {
-    contains_any(model, &["gpt-oss"])
-}
-
+/// A model of OpenCode Go and what it can do, for the settings screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelOptionDto {
@@ -198,49 +151,6 @@ pub struct AiModelOptionDto {
     pub supports_thinking_levels: bool,
     pub supports_vision: bool,
     pub supports_tools: bool,
-}
-
-/// How much to trust the capabilities a provider reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CapabilitySource {
-    /// The provider's list is complete (Android bridge): nothing is guessed.
-    Exact,
-    /// The provider may omit capabilities (desktop Ollama and Ollama Cloud):
-    /// name hints complete them.
-    Partial,
-}
-
-/// Model option from the provider's capabilities; `None` when they could not
-/// be read.
-pub fn model_option(name: &str, capabilities: Option<&[String]>, source: CapabilitySource) -> AiModelOptionDto {
-    let has = |capability: &str| capabilities.is_some_and(|list| list.iter().any(|item| item == capability));
-    match source {
-        CapabilitySource::Exact => AiModelOptionDto {
-            name: name.to_string(),
-            supports_thinking: has("thinking"),
-            supports_thinking_levels: false,
-            supports_vision: has("vision"),
-            supports_tools: has("tools"),
-        },
-        CapabilitySource::Partial => AiModelOptionDto {
-            name: name.to_string(),
-            supports_thinking: has("thinking") || likely_thinking(name),
-            supports_thinking_levels: supports_thinking_levels(name),
-            supports_vision: has("vision") || likely_vision(name),
-            supports_tools: has("tools") || likely_tools(name),
-        },
-    }
-}
-
-/// Value of Ollama's `think` field for a model.
-pub fn think_value(settings: &AiSettings, model: &str) -> Value {
-    if !settings.thinking_enabled {
-        Value::Bool(false)
-    } else if supports_thinking_levels(model) {
-        Value::String(settings.thinking_level.as_str().to_string())
-    } else {
-        Value::Bool(true)
-    }
 }
 
 /// Model of one call: `image` when the call carries images and one is set,
@@ -277,35 +187,12 @@ pub fn resolve_model(settings: &AiSettings, available: &[String]) -> Result<Stri
         .filter(|name| !name.is_empty())
         .min()
         .map(str::to_string)
-        .ok_or_else(|| BackendError::invalid_input("No hay modelos disponibles en Ollama."))
+        .ok_or_else(|| BackendError::invalid_input("No hay modelos disponibles en OpenCode Go."))
 }
 
-/// Context tokens reserved for the task's answer, over the prompt. The
-/// answer itself is not capped: a model that writes its reasoning before
-/// the answer needs more, and the task's timeout stops a runaway one.
-pub const TASK_OUTPUT_TOKENS: usize = 4_096;
-/// Context sizes a task asks for, smallest first. Few sizes, so a local
-/// model is not reloaded on every request for a slightly different one.
-/// A request larger than every step asks for what it needs: the only
-/// ceiling is the model's own context.
-const TASK_CONTEXT_TOKENS: [usize; 4] = [16_384, 32_768, 65_536, 131_072];
-/// Characters per token, on the safe side for Spanish text.
-const CHARS_PER_TOKEN: usize = 3;
-/// Tokens an attached image takes.
-const IMAGE_TOKENS: usize = 1_536;
-
-/// Ollama `options` of a one-shot task. Without `num_ctx` a local model
-/// reads only its default context (2048 tokens) and drops the start of a
-/// longer prompt, with its instructions: it answers something else, or
-/// writes until the request times out. `max_context` is the model's own
-/// context limit, when Ollama reports it: the request never asks beyond
-/// it, and nothing else caps the size. Cloud models ignore both values.
-pub fn task_options(prompt_chars: usize, images: usize, max_context: Option<usize>) -> Value {
-    let needed = prompt_chars.div_ceil(CHARS_PER_TOKEN) + images * IMAGE_TOKENS + TASK_OUTPUT_TOKENS;
-    let num_ctx = TASK_CONTEXT_TOKENS.into_iter().find(|size| *size >= needed).unwrap_or(needed);
-    let num_ctx = max_context.map_or(num_ctx, |max| num_ctx.min(max));
-    serde_json::json!({ "num_ctx": num_ctx })
-}
+/// Temperature of a classification call (the routing call): low, so the
+/// same message gets the same route.
+pub const CLASSIFYING_TEMPERATURE: f64 = 0.1;
 
 pub const INKMATH_SYSTEM_PROMPT: &str = "Sos un transcriptor preciso de formulas matematicas manuscritas a LaTeX.";
 pub const INKMATH_USER_PROMPT: &str = "Transcribi exclusivamente la formula matematica manuscrita de la imagen a LaTeX. Responde solo con el codigo LaTeX, sin delimitadores, bloques Markdown ni explicaciones. Conserva fracciones, indices, exponentes, raices, integrales, sumatorias y saltos de linea visibles. No inventes simbolos que no aparezcan en la imagen.";
@@ -332,54 +219,6 @@ pub const TRANSCRIPT_SYSTEM_PROMPT: &str = "Sos el asistente de Notia. Responde 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_task_asks_for_a_context_that_holds_its_prompt_and_answer() {
-        let options = |chars: usize, images: usize, max: Option<usize>| task_options(chars, images, max)["num_ctx"].as_u64().unwrap();
-        // A meeting's notes request: transcript, library and earlier notes.
-        assert_eq!(options(34_000, 0, None), 16_384);
-        assert_eq!(options(40_000, 0, Some(262_144)), 32_768);
-        assert_eq!(options(1_000, 2, None), 16_384);
-        // Larger than every step: what it needs, up to the model's context.
-        assert_eq!(options(1_000_000, 0, None), 337_430);
-        assert_eq!(options(1_000_000, 0, Some(262_144)), 262_144);
-        // A model smaller than the step the request would take.
-        assert_eq!(options(40_000, 0, Some(8_192)), 8_192);
-        // The answer is never capped: a model may reason before it answers.
-        assert!(task_options(10, 0, None).get("num_predict").is_none());
-    }
-
-    #[test]
-    fn endpoints_are_reduced_to_scheme_and_host() {
-        assert_eq!(normalize_ollama_url(""), DEFAULT_OLLAMA_URL);
-        assert_eq!(normalize_ollama_url("http://localhost:9991/api"), DEFAULT_OLLAMA_URL);
-        assert_eq!(normalize_ollama_url("ftp://host"), DEFAULT_OLLAMA_URL);
-        assert_eq!(normalize_ollama_url("http://user:pw@host:11434"), DEFAULT_OLLAMA_URL);
-        assert_eq!(normalize_ollama_url(" HTTP://Host:11434/api/tags?x=1 "), "http://host:11434");
-        assert_eq!(normalize_ollama_url("https://ollama.com/"), "https://ollama.com");
-    }
-
-    #[test]
-    fn capabilities_are_exact_on_android_and_completed_by_hints_elsewhere() {
-        let reported = vec!["tools".to_string()];
-        let exact = model_option("qwen3.5:9b", Some(&reported), CapabilitySource::Exact);
-        assert!(exact.supports_tools && !exact.supports_vision && !exact.supports_thinking);
-        let partial = model_option("qwen3.5:9b", Some(&reported), CapabilitySource::Partial);
-        assert!(partial.supports_tools && partial.supports_vision && partial.supports_thinking);
-        let unknown = model_option("gpt-oss:20b", None, CapabilitySource::Partial);
-        assert!(unknown.supports_thinking_levels);
-    }
-
-    #[test]
-    fn think_follows_the_preference_and_the_model() {
-        let mut settings = AiSettingsInput::default().normalize();
-        settings.thinking_enabled = true;
-        settings.thinking_level = ThinkingLevel::High;
-        assert_eq!(think_value(&settings, "gpt-oss:20b"), Value::String("high".into()));
-        assert_eq!(think_value(&settings, "qwen3:8b"), Value::Bool(true));
-        settings.thinking_enabled = false;
-        assert_eq!(think_value(&settings, "gpt-oss:20b"), Value::Bool(false));
-    }
 
     #[test]
     fn latex_answers_lose_fences_and_delimiters() {
@@ -411,27 +250,37 @@ mod tests {
     }
 
     #[test]
+    fn preferences_use_the_library_names_of_opencode_go() {
+        let input: AiSettingsInput = serde_json::from_value(serde_json::json!({
+            "opencodeApiKey": " oc-key ",
+            "opencodeModel": " kimi-k3 ",
+            "opencodeRoutingModel": "glm-5.3-flash",
+            "thinkingLevel": "high",
+            "apiKey": "otra",
+            "selectedModel": "otro"
+        }))
+        .unwrap();
+        let settings = input.normalize();
+        assert_eq!((settings.api_key.as_str(), settings.selected_model.as_str(), settings.routing_model.as_str()), ("oc-key", "kimi-k3", "glm-5.3-flash"));
+        assert_eq!(settings.thinking_level, ThinkingLevel::High);
+        assert!(settings.thinking_enabled);
+        let written = serde_json::to_value(&input).unwrap();
+        assert_eq!(written["opencodeApiKey"], " oc-key ");
+        assert!(written.get("apiKey").is_none());
+    }
+
+    #[test]
     fn empty_window_settings_are_completed_from_the_library() {
-        let window = AiSettingsInput {
-            ollama_url: "https://ollama.com".into(),
-            api_key: String::new(),
-            selected_model: String::new(),
-            image_model: String::new(),
-            routing_model: String::new(),
-            thinking_enabled: true,
-            thinking_level: ThinkingLevel::Medium,
-        }
-        .normalize();
+        let window = AiSettingsInput { thinking_enabled: true, ..Default::default() }.normalize();
         let ia = serde_json::json!({
-            "ollamaUrl": "http://Casa:11434",
-            "apiKey": " clave ",
-            "selectedModel": "qwen3",
-            "imageModel": "gemma4",
-            "routingModel": "qwen3:4b"
+            "opencodeApiKey": " clave ",
+            "opencodeModel": "glm-5.3",
+            "opencodeImageModel": "kimi-k3",
+            "opencodeRoutingModel": "glm-5.3-flash"
         });
         let completed = window.completed_from_library(&ia);
-        assert_eq!((completed.api_key.as_str(), completed.ollama_url.as_str(), completed.selected_model.as_str()), ("clave", "http://casa:11434", "qwen3"));
-        assert_eq!((completed.image_model.as_str(), completed.routing_model.as_str()), ("gemma4", "qwen3:4b"));
+        assert_eq!((completed.api_key.as_str(), completed.selected_model.as_str()), ("clave", "glm-5.3"));
+        assert_eq!((completed.image_model.as_str(), completed.routing_model.as_str()), ("kimi-k3", "glm-5.3-flash"));
         assert!(completed.is_complete());
 
         let own = AiSettings { api_key: "propia".into(), selected_model: "otro".into(), ..window.clone() };
@@ -441,9 +290,12 @@ mod tests {
         let chosen = AiSettings { selected_model: "otro".into(), ..window.clone() };
         assert_eq!(chosen.completed_from_library(&ia).image_model, "");
 
+        // A value of the wrong type loses only its own field.
+        let odd = AiSettingsInput::from_library(&serde_json::json!({ "opencodeModel": 3, "opencodeApiKey": "k", "thinkingEnabled": "no" }));
+        assert_eq!((odd.api_key.as_str(), odd.selected_model.as_str(), odd.thinking_enabled), ("k", "", true));
+
         let without = window.completed_from_library(&serde_json::json!({}));
         assert_eq!(without, window);
         assert!(!without.is_complete());
     }
-
 }

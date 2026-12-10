@@ -981,11 +981,18 @@ pub fn find_attachment(message: &Value, filename: &str) -> Result<AttachmentRef,
     let exact = parts.iter().filter(|part| fold(&name_of(part)) == wanted).collect::<Vec<_>>();
     let candidates = if exact.is_empty() { parts.iter().filter(|part| fold(&name_of(part)).contains(&wanted)).collect() } else { exact };
     let names = || parts.iter().map(|part| name_of(part)).collect::<Vec<_>>().join(", ");
-    let part = match candidates.as_slice() {
-        [part] => **part,
-        [] if parts.is_empty() => return Err(BackendError::new(BackendErrorCode::NotFound, "Ese correo no tiene adjuntos.", false)),
-        [] => return Err(BackendError::new(BackendErrorCode::NotFound, format!("Ese correo no tiene un adjunto «{filename}». Sus adjuntos son: {}.", names()), false)),
-        _ => return Err(invalid(format!("Hay varios adjuntos con «{filename}»: usá el nombre completo ({}).", names()))),
+    // Its number in the list (from 1), or the only attachment there is
+    // when the name was guessed.
+    let by_number = wanted.parse::<usize>().ok().and_then(|number| number.checked_sub(1)).and_then(|index| parts.get(index));
+    let part = match (by_number, candidates.as_slice()) {
+        (Some(part), _) => *part,
+        (None, [part]) => **part,
+        (None, []) if parts.len() == 1 => parts[0],
+        (None, candidates) => match candidates {
+            [] if parts.is_empty() => return Err(BackendError::new(BackendErrorCode::NotFound, "Ese correo no tiene adjuntos.", false)),
+            [] => return Err(BackendError::new(BackendErrorCode::NotFound, format!("Ese correo no tiene un adjunto «{filename}». Sus adjuntos son: {}.", names()), false)),
+            _ => return Err(invalid(format!("Hay varios adjuntos con «{filename}»: usá el nombre completo ({}).", names()))),
+        },
     };
     if part.pointer("/body/size").and_then(Value::as_u64).unwrap_or(0) > MAX_ATTACHMENT_BYTES {
         return Err(invalid("El adjunto es demasiado grande para leerlo (más de 15 MB)."));
@@ -1545,6 +1552,9 @@ mod tests {
         let missing = find_attachment(&message, "resumen").expect_err("missing");
         assert!(missing.message.contains("Factura Rappi 27-10.pdf, logo.png"), "{}", missing.message);
         assert!(find_attachment(&json!({ "payload": {} }), "x").expect_err("none").message.contains("no tiene adjuntos"));
+        assert_eq!(find_attachment(&message, "2").expect("by its number").attachment_id, "a2");
+        let only = json!({ "payload": { "parts": [{ "mimeType": "application/pdf", "filename": "AR19790377.pdf", "body": { "attachmentId": "a9", "size": 10 } }] } });
+        assert_eq!(find_attachment(&only, "factura.pdf").expect("the only one").attachment_id, "a9", "a guessed name reads the only attachment");
 
         let view = attachment_view(&found, b"%PDF", |_| Ok("Total $ 12.345,67".into())).expect("pdf");
         assert_eq!(view["text"], "Total $ 12.345,67");

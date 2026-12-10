@@ -33,14 +33,14 @@ use uuid::Uuid;
 
 use crate::backend::ai_actions::time_zone;
 use crate::backend::ai_tasks::prompts::{
-    approval_message, executor_request, finished_message, parse_plan, parse_review, planner_request, review_request, step_unfinished,
+    answer_steps, approval_message, executor_request, finished_message, parse_plan, plan_repair_request, parse_review, planner_request, review_request, step_unfinished,
     step_without_report, workflow_step_report,
 };
 use crate::backend::ai_tasks::chat::{self, AiTaskChatFocus};
 use crate::backend::ai_tasks::tools::{self, NewTask};
 use crate::backend::ai_tasks::views::{self, AiTaskCard, AiTaskDetail, AiTaskThinking};
 use crate::backend::ai_tasks::waits::{self, AiTaskWait, Due, WaitFor};
-use crate::backend::ai_tasks::{
+use crate::backend::ai_tasks::{MAX_RECOVERIES, 
     clipped, clipped_report, resolve_agents, resolve_workflows, step_agents, AiTask, AiTaskApproval, AiTaskOrigin, AiTaskPhase, AiTaskStatus, AiTaskTurn,
     ApprovalKind, NextWork, ReviewEffect, ReviewOutcome, StepStatus, RETENTION_MS,
 };
@@ -296,7 +296,7 @@ pub(crate) fn decision_for(
     };
     match interaction {
         PendingInteraction::Confirmation(_) if answer.choice != AnswerChoice::Answer => Ok((
-            ResumeDecision::Confirmation(crate::backend::ConfirmationDecision {
+            ResumeDecision::Confirmation(crate::backend::ConfirmationDecision { expired: false,
                 operation_id: operation.operation_id.clone(),
                 accepted,
                 hunk_ids: Vec::new(),
@@ -482,6 +482,21 @@ fn retry_step(task: &mut AiTask, index: usize, report: &str) {
     step.finished_at_ms = Some(now_ms());
 }
 
+/// A step that failed: the task plans again what is missing by itself
+/// (`MAX_RECOVERIES` times) and goes on, or fails with `error`. True when
+/// the runner goes on working it.
+fn recover_or_fail(app: &AppHandle, library_id: &str, database: &LibraryDatabaseContext, task: &mut AiTask, index: usize, error: String) -> Result<bool, BackendError> {
+    let step = &mut task.steps[index];
+    step.status = StepStatus::Failed;
+    step.finished_at_ms.get_or_insert_with(now_ms);
+    if task.recover(index, &error) {
+        log::warn!("[notia:ai-task] el paso {} falló; la tarea planifica de nuevo lo que falta ({} de {})", index + 1, task.recoveries, MAX_RECOVERIES);
+        return save(app, library_id, database, task);
+    }
+    let error = if task.recoveries > 0 { format!("{error} Ya había planificado de nuevo {} veces sin lograrlo.", task.recoveries) } else { error };
+    finish(app, library_id, database, task, AiTaskStatus::Failed, Some(error)).map(|()| false)
+}
+
 /// Waits before trying a phase again; a cancel or a pause ends the wait
 /// (the loop then finishes or pauses the task).
 fn pause_before_retry(cancel: &AtomicBool, pause: &AtomicBool) {
@@ -545,9 +560,16 @@ fn finish(app: &AppHandle, library_id: &str, database: &LibraryDatabaseContext, 
     if !save(app, library_id, database, task)? {
         return Ok(());
     }
+    // How it ended goes back where it was asked: the chat of the app, and
+    // the Owner's Telegram (where its questions also went). A task the
+    // person cancelled says nothing more.
     if status != AiTaskStatus::Cancelled {
+        let message = finished_message(task);
+        if let Some(chat) = task.origin_chat.as_deref() {
+            crate::ai_chat::post_task_message(app, library_id, chat, &message);
+        }
         if let Some(chat_id) = owner_chat(app, database, task) {
-            crate::telegram_worker::send_task_message(app, library_id, chat_id, &finished_message(task), Vec::new());
+            crate::telegram_worker::send_task_message(app, library_id, chat_id, &message, Vec::new());
         }
     }
     Ok(())
@@ -647,29 +669,40 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool, p
                 let Some(mut task) = read(app, &database, |connection| load_task(connection, task_id))? else {
                     return Ok(());
                 };
-                return match stop {
-                    PhaseStop::Interrupted(error) if retries < MAX_RUN_RETRIES => {
-                        retries += 1;
-                        log::warn!("[notia:ai-task] {} se cortó ({error}); intento {} de {}", phase.label(), retries + 1, MAX_RUN_RETRIES + 1);
-                        if let Some(index) = step_index {
-                            retry_step(&mut task, index, &format!("No terminado: la corrida se cortó ({error})."));
-                        }
-                        if !save(app, library_id, &database, &mut task)? {
-                            return Ok(());
-                        }
-                        pause_before_retry(cancel, pause);
-                        continue;
-                    }
-                    PhaseStop::Cancelled => finish(app, library_id, &database, &mut task, AiTaskStatus::Cancelled, None),
+                let (error, interrupted) = match stop {
+                    PhaseStop::Cancelled => return finish(app, library_id, &database, &mut task, AiTaskStatus::Cancelled, None),
                     PhaseStop::Paused => {
                         task.pause();
-                        save(app, library_id, &database, &mut task).map(|_| ())
+                        return save(app, library_id, &database, &mut task).map(|_| ());
                     }
-                    PhaseStop::Failed(error) | PhaseStop::Interrupted(error) => {
-                        finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(format!("{}: {error}", phase.label())))
-                    }
-                    PhaseStop::Gone => Ok(()),
+                    PhaseStop::Gone => return Ok(()),
+                    PhaseStop::Failed(error) => (error, false),
+                    PhaseStop::Interrupted(error) => (error, true),
                 };
+                // A cut run is tried again, and so is a plan or a review that
+                // failed: the next run starts fresh.
+                if (interrupted || step_index.is_none()) && retries < MAX_RUN_RETRIES {
+                    retries += 1;
+                    log::warn!("[notia:ai-task] {} no terminó; intento {} de {}", phase.label(), retries + 1, MAX_RUN_RETRIES + 1);
+                    if let Some(index) = step_index {
+                        retry_step(&mut task, index, &format!("No terminado: la corrida se cortó ({error})."));
+                    }
+                    if !save(app, library_id, &database, &mut task)? {
+                        return Ok(());
+                    }
+                    pause_before_retry(cancel, pause);
+                    continue;
+                }
+                let error = format!("{}: {error}", phase.label());
+                let Some(index) = step_index else {
+                    return finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(error));
+                };
+                retry_step(&mut task, index, &error);
+                if recover_or_fail(app, library_id, &database, &mut task, index, error)? {
+                    retries = 0;
+                    continue;
+                }
+                return Ok(());
             }
         };
         // The run may have changed the task (an approval, «Confirmar todos»).
@@ -679,6 +712,7 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool, p
         let now = now_ms();
         match next {
             NextWork::Plan => {
+                let answer = plan_with_steps(app, library_id, &task.goal, answer);
                 let mut steps = parse_plan(&answer, &task.goal);
                 resolve_agents(&mut steps, &agents);
                 resolve_workflows(&mut steps, &valid_workflows(&workflows));
@@ -708,15 +742,22 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool, p
                     }
                     retry_step(&mut task, index, &answer);
                     let error = format!("El paso {} no tuvo informe en {} intentos.", index + 1, MAX_RUN_RETRIES + 1);
-                    return finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(error));
+                    if recover_or_fail(app, library_id, &database, &mut task, index, error)? {
+                        retries = 0;
+                        continue;
+                    }
+                    return Ok(());
                 }
                 let step = &mut task.steps[index];
                 step.report = Some(clipped_report(&answer));
                 step.finished_at_ms = Some(now);
                 if step_unfinished(&answer) {
-                    step.status = StepStatus::Failed;
                     let error = format!("El paso {} no se pudo terminar.", index + 1);
-                    return finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(error));
+                    if recover_or_fail(app, library_id, &database, &mut task, index, error)? {
+                        retries = 0;
+                        continue;
+                    }
+                    return Ok(());
                 }
                 step.status = StepStatus::Done;
             }
@@ -859,6 +900,8 @@ fn run_phase(
         tool_areas: None,
         thinking: None,
         conversational: false,
+        prompt_contexts: None,
+        origin_chat: None,
         fixed_prompt: false,
         ai_task: Some(AiTaskTurn { task_id: task_id.to_string(), phase }),
         workflow_node: None,
@@ -1056,11 +1099,19 @@ fn approve(
 // ---------------------------------------------------------------------------
 
 /// Creates a task and starts working it.
-fn create(app: &AppHandle, library_id: &str, context: &BackendRequestContext, new: NewTask, approve_all: bool) -> Result<AiTask, BackendError> {
+fn create(
+    app: &AppHandle,
+    library_id: &str,
+    context: &BackendRequestContext,
+    new: NewTask,
+    approve_all: bool,
+    origin_chat: Option<&str>,
+) -> Result<AiTask, BackendError> {
     let database = database(app, library_id)?;
     let telegram_chat_id = context.actor.external_identity.as_ref().filter(|identity| identity.provider == "telegram").and_then(|identity| identity.chat_id);
     let origin = if context.channel == BackendChannel::Telegram { AiTaskOrigin::Telegram } else { AiTaskOrigin::App };
-    let task = AiTask::new(Uuid::new_v4().to_string(), &new.title, &new.goal, origin, telegram_chat_id, approve_all, now_ms());
+    let mut task = AiTask::new(Uuid::new_v4().to_string(), &new.title, &new.goal, origin, telegram_chat_id, approve_all, now_ms());
+    task.origin_chat = origin_chat.filter(|_| origin == AiTaskOrigin::App).map(str::to_string);
     write(app, &database, |connection| {
         delete_expired(connection, task.created_at_ms)?;
         insert_task(connection, &task)
@@ -1072,6 +1123,24 @@ fn create(app: &AppHandle, library_id: &str, context: &BackendRequestContext, ne
         spawn(app, library_id, &task.id);
     }
     Ok(task)
+}
+
+/// Creates the task a chat turn became (`backend_runtime::answer_with_ai_task`);
+/// the steps ask before each change, as in a task the agent creates. Also
+/// says whether this device works it.
+pub(crate) fn create_from_turn(
+    app: &AppHandle,
+    context: &BackendRequestContext,
+    title: &str,
+    goal: &str,
+    origin_chat: Option<&str>,
+) -> Result<(AiTask, bool), BackendError> {
+    if !context.actor.is_library_owner() || context.persistence_policy != PersistencePolicy::Persistent {
+        return Err(owner_only());
+    }
+    let new = tools::new_task(&json!({ "title": title, "goal": goal }))?;
+    let task = create(app, &context.library_id, context, new, false, origin_chat)?;
+    Ok((task, crate::device_role::runs_services(app)))
 }
 
 fn load(app: &AppHandle, library_id: &str, task_id: &str) -> Result<AiTask, BackendError> {
@@ -1243,6 +1312,8 @@ fn resume(app: &AppHandle, library_id: &str, task_id: &str, replan: Option<&tool
     if replan.is_none() {
         task.status = if task.steps.is_empty() { AiTaskStatus::Planning } else { AiTaskStatus::Running };
     }
+    // The person's resume gives the task its own recoveries again.
+    task.recoveries = 0;
     task.error = None;
     task.finished_at_ms = None;
     let database = database(app, library_id)?;
@@ -1334,6 +1405,31 @@ pub async fn ai_task_get(app: AppHandle, context: AiTasksContext, task_id: Strin
         Ok(views::detail(&task, &library_zone(&app, &library_id), now_ms()))
     })
     .await
+}
+
+/// Waits at most this long for the short call that writes a plan's steps.
+const PLAN_REPAIR_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The planner's answer when it wrote its steps; when it wrote none (prose,
+/// or everything in its thinking), a short call without tools writes them
+/// from the goal and that answer. If that call fails, the answer stays and
+/// `parse_plan` makes the goal one step.
+fn plan_with_steps(app: &AppHandle, library_id: &str, goal: &str, answer: String) -> String {
+    if !answer_steps(&answer).is_empty() {
+        return answer;
+    }
+    log::warn!("[notia:ai-task] el planificador no escribió pasos ({} caracteres); se los pido en una llamada corta", answer.chars().count());
+    match crate::backend_runtime::complete_text(app, library_id, notia_backend_core::ai_tasks::prompts::PLAN_REPAIR_SYSTEM, &plan_repair_request(goal, &answer), PLAN_REPAIR_TIMEOUT) {
+        Ok(repaired) if !answer_steps(&repaired).is_empty() => repaired,
+        Ok(_) => {
+            log::warn!("[notia:ai-task] la llamada corta tampoco escribió pasos");
+            answer
+        }
+        Err(error) => {
+            log::warn!("[notia:ai-task] no se pudieron pedir los pasos: {:?}", error.code);
+            answer
+        }
+    }
 }
 
 /// The thinking of the phase the task works now, as it streamed so far;
@@ -1458,7 +1554,16 @@ pub(crate) fn preview_tool(app: &AppHandle, context: &BackendRequestContext, nam
 /// Runs a task tool: a read, or a write the Owner confirmed. `approveAll`
 /// of `create_ai_task` is the confirmation's «Confirmar todos», written by
 /// the runtime over whatever the model sent.
-pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, name: &str, arguments: &Value) -> Result<Value, BackendError> {
+/// `origin_chat`: the saved app chat of the request, where a task it
+/// creates reports how it ended.
+pub(crate) fn execute_tool(
+    app: &AppHandle,
+    context: &BackendRequestContext,
+    name: &str,
+    arguments: &Value,
+    origin_chat: Option<&str>,
+    own_task: Option<&str>,
+) -> Result<Value, BackendError> {
     if !context.actor.is_library_owner() || context.persistence_policy == PersistencePolicy::PublishedNoMemory {
         return Err(owner_only());
     }
@@ -1468,7 +1573,7 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
     }
     if name == "create_ai_task" {
         let approve_all = arguments.get("approveAll").and_then(Value::as_bool).unwrap_or(false);
-        let task = create(app, library_id, context, tools::new_task(arguments)?, approve_all)?;
+        let task = create(app, library_id, context, tools::new_task(arguments)?, approve_all, origin_chat)?;
         let note = if crate::device_role::runs_services(app) {
             "La tarea quedó creada y el Planificador ya está armando el plan; si el objetivo pide esperar una hora o una respuesta, ese paso espera solo. La persona la sigue en Tareas IA. No la hagas vos en este turno. Para sumarle o corregirle algo al objetivo usá resume_ai_task con goal (en cualquier estado), sin crear otra tarea."
         } else {
@@ -1486,7 +1591,7 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
     let tasks = tasks_of(app, library_id)?;
     match name {
         "list_ai_tasks" => Ok(tools::list_view(&tasks)),
-        "get_ai_task" => Ok(tools::detail_view(tools::resolve_task(&tasks, arguments)?, tools::wanted_step(arguments))),
+        "get_ai_task" => Ok(tools::detail_view(tools::resolve_task_in(&tasks, arguments, own_task)?, tools::wanted_step(arguments))),
         "cancel_ai_task" => {
             let task = tools::resolve_task(&tasks, arguments)?;
             if cancel(app, library_id, &task.id)? {

@@ -14,6 +14,8 @@ export interface AiTaskChatReplyInput {
   previousMessages: StoredChatMessage[]
   signal: AbortSignal
   onMessageDelta?: (delta: string) => void
+  /** Lo que la IA va pensando, para el recuadro de progreso del hilo. */
+  onThinkingDelta?: (delta: string) => void
   /** Las preguntas, confirmaciones y planes del agente, en el hilo del chat. */
   prompts: Pick<ChatTurnHandlers, 'requestClarification' | 'requestConfirmation' | 'requestExecutionPlanApproval'>
 }
@@ -34,6 +36,7 @@ export async function runAiTaskChatReply(input: AiTaskChatReplyInput): Promise<s
     chat: { kind: 'transient', messages: input.previousMessages },
   }, {
     onMessageDelta: input.onMessageDelta,
+    onThinkingDelta: input.onThinkingDelta,
     ...input.prompts,
   })
   if (input.signal.aborted) turn.abort()

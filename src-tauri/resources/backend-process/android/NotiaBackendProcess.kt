@@ -233,7 +233,6 @@ object NotiaBackendBridge {
             val host = HeadlessActivity(context)
             plugins["DirectoryPickerPlugin"] = DirectoryPickerPlugin(host)
             plugins["LibraryDatabasePlugin"] = LibraryDatabasePlugin(host)
-            plugins["AiBridgePlugin"] = AiBridgePlugin(host)
             plugins["ContinuityPlugin"] = ContinuityPlugin(host)
             plugins["SpeechPermissionPlugin"] = SpeechPermissionPlugin(host)
         }

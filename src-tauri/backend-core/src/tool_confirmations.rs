@@ -75,6 +75,10 @@ fn label(name: &str) -> &'static str {
         "move_library_entry" => "Mover o renombrar un archivo o carpeta",
         "export_document" => "Exportar un documento a PDF o DOCX",
         "undo_ai_operation" => "Deshacer un cambio de la IA",
+        // The chat of a published wiki, on its site
+        "wiki_edit_page" => "Editar una página de la wiki (chat de la wiki)",
+        "wiki_write_page" => "Reescribir una página de la wiki (chat de la wiki)",
+        "wiki_create_page" => "Crear una página en la wiki (chat de la wiki)",
         // Task Manager
         "create_task_ticket" => "Crear un ticket",
         "update_task_fields" => "Cambiar los datos de un ticket",
@@ -177,6 +181,7 @@ fn label(name: &str) -> &'static str {
         "control_gym_session" => "Manejar el entrenamiento en curso",
         "log_gym_workout" => "Cargar un entrenamiento",
         "delete_gym_workout" => "Borrar un entrenamiento",
+        "update_gym_workout" => "Cambiar un entrenamiento guardado",
         "save_gym_routine" => "Crear o cambiar una rutina de entrenamiento",
         "delete_gym_routine" => "Borrar una rutina de entrenamiento",
         "save_gym_exercise" => "Crear o cambiar un ejercicio",
@@ -192,6 +197,8 @@ fn label(name: &str) -> &'static str {
         "add_meeting_notes" => "Agregar a las Notas IA",
         "update_meeting_notes" => "Cambiar las Notas IA",
         "correct_meeting_transcript" => "Corregir la transcripción",
+        "rename_meeting_speakers" => "Nombrar a los hablantes",
+        "identify_meeting_speakers" => "Buscar los nombres de los hablantes",
         "set_meeting_ai_context" => "Cambiar el contexto de la IA de la reunión",
         // Acciones IA
         "create_ai_action" => "Crear una acción",

@@ -102,7 +102,7 @@ Cada host construye la aplicación con `notia_app::create_app(paths, ports)` y e
 3. supervisor de Telegram;
 4. autoinicio de la publicación;
 5. base de datos;
-6. plugins Android (puente de IA, continuidad, selector de carpetas y permiso de micrófono);
+6. plugins Android (continuidad, selector de carpetas, biometría y permiso de micrófono);
 7. precarga de voz.
 
 ### Registro de comandos (`src-tauri/app/src/registry.rs`)
@@ -311,6 +311,7 @@ Llegan por `subscribeBackend`: en la ventana por el `emit` de Tauri y en el nave
   - El sistema lo libera aunque el proceso termine de golpe.
   - Si la carpeta está en uso, la ventana avisa «Notia ya está en uso» y se cierra, y el servidor termina con un mensaje.
 - **Política de contenido:** la ventana usa la CSP de `tauri.conf.json` y el servidor agrega una equivalente a sus páginas, con `frame-ancestors 'none'`. Scripts y estilos admiten `'unsafe-inline'` (y los scripts `'unsafe-eval'`) por XGraph, Emotion y Mermaid; el resto de las directivas queda en el propio origen.
+- **Extensiones de Chrome (modo Host):** sin inicio de sesión, solo desde loopback o una dirección privada de la red local, con `Origin: chrome-extension://…` y en HTTP plano (`server/api/extension.rs`; ver «extensiones de Chrome sin inicio de sesión en la red local»).
 - **Logs:** no se registran contraseñas, tokens de sesión, URI SAF completas ni contenido de documentos.
 
 ### Plataformas
@@ -320,7 +321,8 @@ Llegan por `subscribeBackend`: en la ventana por el `emit` de Tauri y en el nave
 | Registro de comandos | Sí (`app_invoke`) | Sí (`app_invoke`) | Sí (`/api/invoke`) | Sí | Cliente |
 | Filesystem | Raíz canónica | SAF tree/document | Raíz canónica | Raíz canónica | Por el servidor |
 | Alta de bibliotecas | Selector nativo | Selector SAF | `--add-library` | `--add-library` | No (se indica el comando) |
-| IA (Ollama) | HTTP nativo | `AiBridgePlugin` | HTTP nativo | HTTP nativo | Por el servidor |
+| IA (OpenCode Go) | HTTP de Rust | HTTP de Rust (raíces empaquetadas) | HTTP de Rust | HTTP de Rust | Por el servidor |
+| Búsqueda web (SearXNG) | HTTP de Rust al host y puerto del dispositivo | Igual (el host es la IP de la computadora con SearXNG) | Igual | Igual | Por el servidor |
 | Voz local y Meeting | Sí | Sí | No expuesto | No expuesto | No |
 | Dictado remoto | — | — | Sí | No disponible (sin reconocedor) | Captura en el navegador |
 | Telegram | Worker Rust | Worker Rust (se configura desde otro dispositivo) | Worker Rust | Worker Rust (sin transcripción de audios) | Por el servidor |
@@ -373,6 +375,1062 @@ Estado al cierre de los pendientes de la separación:
 - **Backups:** siguen siendo solo de Windows. La publicación y los espacios públicos corren en Windows y Linux desde 2026-12-02.
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
+
+## Estado sincronizado de esta iteración: tema Cyberpunk
+
+Tercer tema de la app, junto al oscuro y al claro: fondo casi negro con tinte rojo, rojo neón (`#FF003C`) como color de marca y acción, y cian, amarillo, magenta y verde neón como acentos. Es solo presentación: no hay lógica de negocio nueva en React.
+
+- **Tokens**: el bloque `.notia-theme-cyberpunk` de `src/styles/notia.css` redefine todos los tokens de color del shell (fondo, paneles, hairline, textos, acento, grafo, prioridades y acentos de columna; tabla en `CLAUDE.md`). Tiene `color-scheme: dark`. Como las reglas de los módulos solo se especializan para `.notia-theme-light`, todo lo demás lee Cyberpunk como un tema oscuro.
+- **Módulos**: los colores secundarios fijos de Acciones IA, Tareas IA, Gimnasio, Salud, Recetas y Rutina (`#6c8eff`, `#ffb86b`, `#6fcf97`, etc. y el texto sobre teal `#0f1420`) ahora leen `var(--color-periwinkle|amber|sage|coral|violet|gold|slate|on-accent, <mismo hex>)`. En el tema oscuro valen lo mismo que antes; en Cyberpunk toman sus acentos neón. En el tema claro, las propiedades que el bloque claro del módulo no redefinía ahora toman el color claro de la paleta en lugar del oscuro.
+- **Preferencia**: `NotiaTheme = 'dark' | 'light' | 'cyberpunk'` (`services/preferences/themeStorage.ts`, mismo valor en `localStorage` `notia:theme`). `nextTheme` recorre oscuro → claro → Cyberpunk, `isDarkTheme` trata Cyberpunk como oscuro, `themeShellClass` da `notia-theme-<tema>` y `nextThemeLabel` el texto del botón. `toggleTheme` del slice usa `nextTheme`. `NextThemeIcon` (`components/common`) dibuja el ícono del tema siguiente: sol, rayo o luna.
+- **Shell**: `NotiaMenu` y `AppAuthGate` aplican `themeShellClass(theme)`. Las pantallas de cliente y control remoto (`ClientApp`, `RemoteApp`) siguen con `prefers-color-scheme` hasta que carga la app.
+- **Mermaid**: `mermaidTheme.ts` suma la paleta `CYBERPUNK` y `buildMermaidThemeVariables` recibe el tema tal cual (`dark`, `light`, `cyberpunk`; otro valor cuenta como claro). El motor, la vista previa en notas, el editor `.mmd` (`engineTheme`), el grafo de Tareas IA, el lienzo y el menú de exportación usan `isDarkTheme` donde antes comparaban con `'dark'`. Las exportaciones a PDF siguen dibujando los diagramas con el tema claro.
+- **Grafo**: lee la paleta desde los tokens CSS (`readGraphPalette`), así que toma Cyberpunk sin cambios.
+- **Tablero publicado**: el contrato `backend_publish_task_manager` acepta `theme: "cyberpunk"`; `published_theme` en `task_manager_publication_source.rs` admite `light`, `cyberpunk` y, para cualquier otro valor, `dark`. `PublishedTaskManagerShell` valida el tema del bootstrap y el guardado en el navegador con `isValidTheme`, y `PublishedTopBar` recorre los tres temas con el mismo ícono y la misma etiqueta que la app.
+- **Sin cambio**: los diálogos MUI de Task Manager siguen con su tema MUI fijo (primario teal), como ya pasaba con el tema claro. Los espacios públicos (GitBook) conservan su propio tema claro u oscuro, porque no son la app.
+- **Validación**:
+  - Ejecutado:
+    - `tsc --noEmit -p tsconfig.app.json` y ESLint de los archivos tocados: sin errores. ESLint sigue marcando dos errores previos, en `MermaidCodePane.tsx` y `MermaidStage.tsx`, que no se tocaron.
+    - `vitest run`: 774 pruebas aprobadas, entre ellas las nuevas `themeStorage.test.ts` y el caso Cyberpunk de `mermaidTheme.test.ts`. Fallan 8 archivos de prueba porque el entorno no tiene `localStorage` al importar el store. El mismo error aparece en una copia limpia del último commit, así que no viene de este cambio.
+    - `cargo test -p notia-app --lib task_manager_publication_source`: 2 aprobadas, incluida la nueva `the_publication_opens_with_one_of_the_app_themes`.
+  - Pendiente: revisión visual en la app de Windows, en Linux y en Android (teléfono y tableta), y en el tablero publicado.
+
+## Estado sincronizado de esta iteración: extensiones de Chrome sin inicio de sesión en la red local
+
+- **Decisión:** las extensiones ColdPass (`chrome-ext/coldpass`) y NotIA (`chrome-ext/notia`) se usan en la computadora con Notia o en otra de la misma red (el mismo Wi-Fi), así que ya no piden usuario ni contraseña. La frontera pasa a ser la red local.
+- **Admisión** (`server/api/extension.rs`, `admit`): todo pedido de una extensión
+  - va a un servidor `ServerKind::Host` y es `POST`;
+  - viene de una dirección de la red local (`network::is_local_network`): loopback, 10/8, 172.16/12, 192.168/16, link-local 169.254/16, IPv6 ULA `fc00::/7`, link-local `fe80::/10` y las IPv4 mapeadas en IPv6. Una IP pública se rechaza con 403 aunque el router redirija el puerto; 100.64/10 (CGNAT, Tailscale) tampoco entra;
+  - trae `Origin: chrome-extension://…`, que una página web no puede mandar;
+  - tiene un límite de 600 pedidos por minuto por dirección y por extensión.
+- **Transporte:** `serve_connection` atiende en HTTP plano las rutas de las extensiones desde cualquier dirección de la red local (antes solo loopback; ahora `serve_local_plain`), porque Chrome no deja que una extensión llegue a un HTTPS autofirmado. El resto del HTTP plano sigue redirigiéndose a HTTPS, y lo que llega de una IP pública también.
+- **Rutas sin sesión.** Se quitaron `/login` y `/logout`, el `Authorization: Bearer`, `ExtensionSessions`, `BrowserVaults` y los campos `browser` y `call_sessions` de `ApiServer`.
+  - ColdPass: `/api/browser/status` → `{ library, unlocked }`; `credentials`, `offer`, `save` y `generate` como antes.
+  - NotIA: `/api/meeting-call/status` → `{ recording, meetingId?, title?, library }`; `speech` como antes, con `sentAt` opcional.
+- **Vault de ColdPass** (`coldpass/browser.rs`, funciones `status`, `credentials`, `offers_saving`, `save`, `generate`):
+  - usa la biblioteca elegida del host y deriva la clave del vault de la `DataKey` del Owner que tiene la sesión iniciada en Notia (`config_vault::unlocked`, que también restaura una sesión recordada);
+  - sin sesión iniciada, las rutas del vault responden `423 Locked` y la extensión muestra «iniciá sesión con el Owner en Notia»; cerrar sesión en Notia (`app_auth_logout`) lo cierra también al navegador;
+  - bloquear la vista de ColdPass no lo cierra, como antes;
+  - `with_entries` mantiene el lock de `ColdPassState`, la relectura del archivo sincronizado y las escrituras a través de la copia de la ventana.
+- **Reloj de otra computadora:** `/api/meeting-call/speech` acepta `sentAt`, el `Date.now()` de la extensión al enviar. `on_host_clock` corre cada momento según la diferencia con el reloj del host, para que una PC con la hora corrida marque bien. Sin `sentAt` se toman como iguales.
+- **Extensiones (versión 1.1.0):**
+  - el popup ya no tiene usuario ni contraseña. Tiene «Computadora con Notia», con dirección (127.0.0.1 por defecto) y puerto (52480), que se abre solo la primera vez que no conecta;
+  - `address.js` (una copia por extensión, cargada por el popup y con `importScripts` en el worker) valida la dirección: IPv4 de la red local, `localhost` o un nombre `.local`. Así la extensión nunca manda contraseñas en HTTP plano a una dirección de internet;
+  - `host_permissions` cubre `127.0.0.1` y `localhost`, y `optional_host_permissions` `http://*/*`: el popup pide a Chrome el permiso de la dirección elegida al tocar «Guardar» (`chrome.permissions.request`, dentro del gesto) y el estado avisa «Sin permiso» si falta;
+  - se quitaron el permiso `alarms` y el keepalive; al instalar o actualizar se borran el usuario y el token guardados por la versión anterior.
+- **Riesgo aceptado:** cualquier equipo de la misma red que mande el `Origin` de una extensión puede leer las credenciales de ColdPass de un sitio mientras el Owner tiene la sesión abierta en el host. Pidió esto la persona usuaria; conviene usarlo en redes propias y no en Wi-Fi compartidos.
+- **Validaciones:**
+  - `cargo test -p notia-app --lib`: 612 aprobadas. En una corrida anterior falló solo la intermitente de Telegram (`endpoint_accepts_standard_bot_token_shape`). Son nuevas o reescritas:
+    - `the_local_network_is_this_computer_and_the_private_ranges`;
+    - `the_extension_of_the_local_network_fills_offers_saves_and_generates_without_signing_in`;
+    - `the_call_extension_of_the_local_network_learns_whether_a_recording_runs_without_signing_in`;
+    - `the_moments_of_another_computer_move_to_the_clock_of_this_one`;
+    - `the_browser_uses_the_vault_while_the_owner_is_signed_in_on_the_host`.
+  - Prueba con el host real de `serves_a_host_for_the_extension_probe` (escucha en `0.0.0.0:52499`): `curl` en HTTP plano desde `127.0.0.1` y desde la IP LAN del equipo devolvió el estado, las credenciales y el estado de Meeting sin sesión. Sin `Origin` de extensión respondió 403, y `/api/health` en HTTP plano, 308.
+  - Clippy sin avisos nuevos en los archivos tocados. `cargo check --target aarch64-linux-android` compila, y en Android las rutas siguen fuera con `cfg`.
+  - `node --check` y ESLint de las extensiones, sin errores.
+- **Pendiente:**
+  - probar las dos extensiones cargadas en Chrome desde esta PC y desde otra del mismo Wi-Fi, incluido el pedido de permiso de Chrome;
+  - en Windows, el firewall tiene que dejar entrar el puerto del host desde la red privada (es el mismo que ya usan los clientes).
+
+## Estado sincronizado de esta iteración: la API key de OpenCode Go se perdía al cerrar Configuración
+
+- **Causa:** al abrir Configuración → IA, la lista de modelos elige el primero si la biblioteca no tiene modelo. Para eso guardaba las preferencias de Redux, que llevaban `opencodeApiKey: ''`, y `saveAiPreferences` tomaba ese vacío como «borrar la clave de la sesión». La clave recién escrita se borraba antes de que la configuración de la biblioteca la guardara (la escritura espera 500 ms).
+- **Arreglo** (`aiSettingsStorage`):
+  - `AiPreferences.opencodeApiKey` es opcional. `withoutAiKeys` quita la propiedad en vez de dejarla vacía, así que Redux y localStorage nunca la llevan.
+  - `saveAiPreferences` cambia la clave de la sesión solo si el objeto trae `opencodeApiKey`; un vacío explícito sigue borrándola (el campo vaciado).
+  - `useLibraryConfigSync` pasa `opencodeApiKey: ''` explícito para una biblioteca sin configuración, para que no herede la clave de la anterior.
+- **Backend:** el diagnóstico `ai_key_state` de `library_config` lee `opencodeApiKey` (seguía leyendo `apiKey` y siempre decía «sin-clave»).
+- **Validaciones:** `tsc -b` y ESLint sin errores. Vitest pasa `aiSettingsStorage.test.ts` con la regresión nueva `keeps the session credential when preferences without it are saved`. `cargo check -p notia-app` compila.
+- **Pendiente:** probarlo en la app con una API key real.
+
+## Estado sincronizado de esta iteración: solo OpenCode Go y búsqueda web con SearXNG
+
+- **Qué cambió:** Ollama se retiró por completo. La IA usa únicamente OpenCode Go y la herramienta `search_web` del agente busca con un servidor SearXNG (por defecto `docker-projects/searxng`, en `localhost:8888`). Configuración tiene la sección nueva «Búsqueda web» para el host, el puerto y https. Esta sección reemplaza lo dicho sobre Ollama en las dos iteraciones anteriores de OpenCode Go y en las anteriores a ellas.
+- **Contrato de ajustes** (`backend-core::ai_settings`):
+  - Ya no existen `AiProvider`, `ollama_url`, `DEFAULT_OLLAMA_URL`, `normalize_ollama_url`, `model_option`, `CapabilitySource`, `think_value`, `task_options` ni las pistas por nombre de modelo.
+  - `AiSettingsInput` usa los nombres de la configuración: `opencodeApiKey`, `opencodeModel`, `opencodeImageModel`, `opencodeRoutingModel`, `thinkingEnabled` y `thinkingLevel`. Los campos Rust son `api_key`, `selected_model`, `image_model` y `routing_model`.
+  - `from_library(ia)` lee campo por campo: un valor de tipo incorrecto pierde solo ese campo.
+  - `completed_from_library` completa la clave y, si falta el modelo general, los tres modelos.
+- **Configuración de la biblioteca** (`library_config`):
+  - `normalize_ai` escribe solo `opencodeApiKey`, `opencodeModel`, `opencodeImageModel`, `opencodeRoutingModel`, thinking, progreso y confirmaciones.
+  - **Migración:** las claves viejas (`provider`, `ollamaUrl`, `apiKey`, `selectedModel`, `imageModel`, `routingModel`) se descartan en la próxima normalización. Una biblioteca que usaba Ollama queda sin modelo: hay que cargar la clave de OpenCode Go y elegir un modelo.
+  - `keep_stored_ai_key` cuida solo `opencodeApiKey`, con el marcador `clearOpencodeApiKey`.
+- **Adaptador del agente** (`app/src/backend_ai.rs`, antes `backend_ollama.rs`):
+  - `AiProviderConfig`, el trait `ChatTransport` y `AiAgentProvider<T = OpenCodeTransport>` mantienen la traducción de mensajes, herramientas, imágenes, streaming y la recuperación de tool calls escritas como texto.
+  - Las opciones de una llamada son solo `temperature` (0,1 en la llamada de routing).
+  - Se retiraron el transporte nativo de Ollama, el bridge Android, `ProviderTransport`, `keep_loaded_context`, `run_with_control` y `map_service_error`. Una respuesta de herramientas ilegible es `ProviderUnavailable` reintentable.
+  - Los ids de llamada sin id son `call-<n>`.
+- **Espera async** (`app/src/async_wait.rs`):
+  - `drive`, `wait` y el nuevo `wait_with_control` salieron de `backend_opencode`.
+  - La tarea corre en el runtime async y el hilo espera en un canal sondeando `RequestControl`. Lo usan OpenCode Go, las tareas de un disparo y la búsqueda web.
+- **`ai_service`:** quedó solo con los tipos compartidos. `AiHttpSettings` tiene solo `api_key`.
+- **`ai_tasks`:**
+  - `ai_check_health` consulta el uso del plan; sin clave responde «Falta la API key de OpenCode Go.».
+  - `ai_list_models` y `ai_opencode_usage` se mantienen. `AiHealthDto` ya no tiene `defaultModel`.
+  - Las tareas de un disparo (`complete`, `stream_complete`) usan `OpenCodeTransport` sin opciones de contexto.
+- **Runtime** (`backend_runtime`):
+  - `BackendProviderSettings` tiene `model`, `image_model`, `routing_model`, `api_key` y `think`.
+  - Una biblioteca sin clave o sin modelo responde «Configurá la API key y el modelo de OpenCode Go en Configuración → IA.».
+  - Se quitaron `local_ollama_url`, `provider_context` y la liberación de GPU de Ollama antes de generar imágenes (`image_generation::release_ollama_gpu`). `image_generation::run_command` ya no recibe la biblioteca.
+- **Android:**
+  - Se borraron `mobile_ai_bridge.rs`, `resources/ai/android/AiBridgePlugin.kt`, su copia generada, el paso `prepare_android_ai_plugin` de `build.rs` y el registro en `NotiaBackendProcess.kt`. La copia generada de `NotiaBackendProcess.kt` se sincronizó desde el recurso.
+  - La IA en Android usa el cliente HTTP de Rust.
+- **Búsqueda web con SearXNG:**
+  - **Preferencia del dispositivo** `webSearch` (`backend-core::device_preferences::normalize_web_search`): `{ host, port, https }`, por defecto `localhost`, `8888`, `false`.
+    - El host acepta un nombre, una IPv4 o una IPv6 entre corchetes. Una dirección pegada entera (`https://host:9443/…`) se separa en sus partes, y el campo de puerto gana sobre el puerto escrito en el host.
+    - Un host inválido (con `@`, espacios, etiquetas vacías o guiones en los bordes) vuelve a `localhost`. Un puerto fuera de 1–65535 vuelve a 8888.
+    - `searxng_base_url(section)` arma `scheme://host:port`.
+    - Es del dispositivo y no de la biblioteca: en un teléfono, el host es la IP de la computadora que corre SearXNG.
+  - **Pedido** (`backend-core::web_search`): `WebSearchRequest` suma `category` (`general`, `news`, `science`, `it`; por defecto `general`) con `with_category`. La categoría entra en la clave de deduplicación.
+  - **Esquema de la herramienta:** `search_web` (`defaults/tool_schemas.json`) agrega `category`.
+  - **Servicio** (`app/src/services/web_search_service.rs`):
+    - Hace `GET {base}/search` con `q`, `format=json`, `categories`, `pageno=1` y `time_range` si `freshness` no es `any`. Con un solo dominio agrega `site:<dominio>` a la consulta; con cualquier cantidad de dominios, los resultados se filtran por dominio y subdominio después.
+    - Bloquea las consultas con datos privados (`contains_sensitive_web_query_data`, movido desde `ai_service`).
+    - Los resultados salen sin marcado ni instrucciones dirigidas al modelo y acotados (título 300 y extracto 2000 caracteres). Las URL quedan solo en http(s), sin credenciales ni fragmento, y pierden la query si llevaba un parámetro secreto. Se deduplican por URL y se cortan en `maxResults`.
+    - `publishedDate` se conserva si existe. Las `answers` de SearXNG (hasta 2) salen como `directAnswers`, y si no hay resultados se informan los `unresponsiveEngines`.
+    - Errores: conexión fallida responde «No se pudo conectar con SearXNG en <base>…». Un 403 pide agregar `json` en `search.formats` y un 429 explica el limiter (reintentable). Un cuerpo que no es JSON y un timeout de 20 s también tienen su mensaje.
+  - **Tool** (`backend_runtime`): `search_web` reserva la búsqueda (máximo 6 únicas por pedido), lee la sección `webSearch` del dispositivo y espera con `wait_with_control`, así que un cancel o un vencimiento la cortan. Devuelve `rank`, `title`, `url`, `snippet`, `sourceName`, `publishedAt`, `citation`, `category` y, si hay, `directAnswers` y `unresponsiveEngines`.
+  - **Comando** `web_search_check` (`ai_tasks`, registrado en `registry.rs`): recibe `{ settings?: { host, port, https } }`, que son los ajustes en edición (sin ellos, usa los guardados). Hace una búsqueda pública de prueba con un timeout de 10 s y devuelve `{ ok, message, results }`.
+- **Frontend:**
+  - `aiSettingsStorage` tiene `AiPreferences` solo con los campos `opencode*` y una única clave de sesión, `opencodeApiKey`, con `requestAiKeyClear()` sin argumentos y `takeAiKeyClears()` → `{ clearOpencodeApiKey? }`. Al cargar, borra del dispositivo las claves de Ollama de versiones anteriores.
+  - `SettingsModal` ya no tiene el selector de proveedor ni el Host. La tarjeta «OpenCode Go» tiene la clave y «Probar conexión», y la tarjeta de uso se muestra siempre.
+  - La sección nueva «Búsqueda web» (`settings/WebSearchSection.tsx`, grupo Integraciones) tiene los campos Host (`inputMode="url"`) y Puerto (`inputMode="numeric"`), el interruptor https y los botones táctiles **Probar conexión** y **Guardar**. Guarda con `saveDevicePreferences({ webSearch })` y muestra lo que Rust normalizó. La prueba la hace Rust (`webSearchRuntime.checkWebSearch`).
+- **Validaciones ejecutadas:**
+  - `cargo test -p notia-backend-core`: aprobado, incluidas las pruebas nuevas de `ai_settings`, `library_config`, `device_preferences` y la categoría en `web_search`.
+  - `cargo test -p notia-app --lib`: 609 pruebas aprobadas y 1 fallida, la de Telegram (`endpoint_accepts_standard_bot_token_shape`), que ya fallaba de forma intermitente y pasa sola. Incluye las pruebas del adaptador, `async_wait`, el servicio SearXNG y la guarda de hilos (con los permisos de `ai_tasks.rs` e `image_generation.rs` reducidos).
+  - Contra el SearXNG real: `the_local_searxng_answers` (ignorada por defecto) devolvió resultados filtrados a `rust-lang.org`.
+  - `cargo clippy` no muestra advertencias nuevas en los archivos tocados. `cargo check --target aarch64-linux-android` compila.
+  - `tsc -b` y ESLint sin errores. Vitest: 769 pruebas aprobadas, incluidas las nuevas de `WebSearchSection`, `aiSettingsStorage` y `SettingsNav`. Las 10 fallas en 8 archivos son las mismas de antes (`localStorage` en Node 26).
+- **Pendientes:**
+  - Probar con una API key real de OpenCode Go en Windows, Linux y Android.
+  - Probar la búsqueda desde Android apuntando a la IP de la computadora con SearXNG.
+  - Compilar el APK para confirmar que Gradle ya no espera `AiBridgePlugin`.
+
+## Estado sincronizado de esta iteración: uso del plan de OpenCode Go
+
+- **Qué cambió:** con OpenCode Go elegido, Configuración → IA muestra la tarjeta «Uso de OpenCode Go». Tiene un medidor por cada límite del plan (5 horas, semana y mes) con lo usado, lo que queda, el estado y la renovación, y un botón **Actualizar**.
+- **Backend:**
+  - `opencode_service::usage` lee `GET /inference/go/v1/usage` con la clave de Go.
+  - `parse_usage` convierte la respuesta `{"usage": {"rolling"|"weekly"|"monthly": {status, percent, resetsAt}}}` en `OpenCodeUsageMeter` (`id`, `label`, `usedPercent`, `remainingPercent`, `exhausted`, `resetsAt`). Un medidor está agotado con `status: rate-limited` o con el 100 %, y entonces le queda 0. Un medidor que falta en la respuesta se omite.
+  - El comando nuevo `ai_opencode_usage` (`ai_tasks`, registrado en `registry.rs`) completa los ajustes con la biblioteca, igual que los otros comandos de IA, así que en Android usa la clave guardada. Si el proveedor no es OpenCode Go, lo rechaza.
+  - «Probar conexión» usa la misma lectura, que solo responde a una clave válida con Go. La consulta corre como tarea del runtime (`backend_opencode::wait`), sin `block_on`.
+- **Frontend:**
+  - `aiRuntime.getOpenCodeUsage` llama al comando.
+  - `settings/OpenCodeUsageSection` solo muestra los medidores (barras `progressbar` con `aria-valuenow`) y el error que devuelve Rust. Lee al aparecer y con **Actualizar**, que es un botón táctil.
+  - La barra de un límite agotado usa el token `--settings-danger`.
+- **Validaciones ejecutadas:**
+  - Rust: `usage_says_how_much_is_left_of_each_limit`, las pruebas de OpenCode y del registro, y la guarda de hilos, todas aprobadas. Clippy no muestra advertencias en los archivos tocados. `cargo check --target aarch64-linux-android` compila.
+  - Frontend: `tsc -b` y ESLint sin errores. Vitest aprueba `OpenCodeUsageSection.test.tsx` (medidores, «Queda 70%», «Agotado», el error y **Actualizar**).
+  - Contra el servidor real: `/v1/usage` con una clave inválida devuelve 401. La forma de la respuesta válida sale de la documentación de Go.
+- **Pendientes:** verificarlo con una API key real de Go en Windows, Linux y Android.
+
+## Estado sincronizado de esta iteración: proveedor OpenCode Go junto a Ollama
+
+- **Qué cambió:** la IA tiene dos proveedores, Ollama y OpenCode Go (`https://opencode.ai/inference/go`). Se eligen en Configuración → IA. Cada uno guarda su credencial y sus modelos, así que cambiar de proveedor no borra la configuración del otro.
+- **Contrato de ajustes** (`backend-core::ai_settings`):
+  - `AiProvider` vale `ollama` u `opencode`; un valor desconocido se lee como Ollama.
+  - `AiSettingsInput` suma `provider`, `opencodeApiKey`, `opencodeModel`, `opencodeImageModel` y `opencodeRoutingModel`.
+  - `normalize()` devuelve los ajustes del proveedor activo. Para OpenCode, `ollama_url` es `OPENCODE_GO_URL` y la clave y los modelos son los de OpenCode.
+  - `completed_from_library` toma el proveedor de la biblioteca solo si la ventana no eligió ni clave ni modelo. Si la ventana ya eligió, solo la completa el mismo proveedor.
+  - `AiSettingsInput::from_library(ia)` lee la sección `ia`.
+- **Configuración de la biblioteca** (`library_config`):
+  - `normalize_ai` guarda `provider` y los campos de los dos proveedores.
+  - `keep_stored_ai_key` recorre `AI_KEY_FIELDS`: una clave vacía no borra la guardada salvo con su marcador, `clearApiKey` o `clearOpencodeApiKey`.
+- **Transporte** (`notia-app`):
+  - `backend_ollama::ProviderTransport` (`platform_transport(app)`) reemplaza a `platform_ollama_transport` en el agente, `quick_provider` y las tareas de un disparo. Despacha cada llamada según `AiHttpSettings.provider`: Ollama usa el transporte de la plataforma (HTTP nativo en escritorio, bridge Kotlin en Android) y OpenCode usa `backend_opencode::OpenCodeTransport`.
+  - `OllamaAgentProvider` no cambia: recuperación de tool calls, deltas, reintento sin thinking y contexto siguen igual para los dos proveedores.
+- **Cliente OpenCode Go** (`services::opencode_service`):
+  - Habla solo Chat Completions (`/openai/v1/chat/completions`). Go traduce a la API propia de cada modelo de texto.
+  - Envía `Authorization: Bearer`, `User-Agent: notia/<versión>` y `x-opencode-session`. La sesión es una por proveedor construido, así que las rondas de un turno comparten sesión y caché de prompt.
+  - Traducción de mensajes: las llamadas de Ollama, que no tienen id, reciben uno (`call_<mensaje>_<n>`). Cada resultado se asigna a la primera llamada sin responder de la misma herramienta. Un resultado sin llamada pasa como nota del usuario. Las imágenes viajan como `image_url` con data URL, y las imágenes de un resultado van en un mensaje del usuario después de los resultados.
+  - Respuesta: `content`, `reasoning_content` (o `reasoning`) y `tool_calls`, con los argumentos parseados desde texto JSON, vuelven en la forma de Ollama. El streaming SSE junta las piezas de cada llamada por `index`.
+  - Capacidades: la lista `/v1/models` (solo `type: chat`) da `reasoning_effort`, `temperature`, `max_tokens` (hasta 32.000), visión y contexto. Queda en caché 10 minutos, con la clave identificada por un hash. Thinking apagado pide el esfuerzo más bajo (`none` si existe); un nivel pide el más cercano hacia arriba que admite el modelo. `num_ctx` no se envía.
+  - Errores: 401 (clave), 403 (sin suscripción a Go), 404 (modelo), 429 (límite de uso, reintentable), 400/413/422 con el detalle del proveedor y 5xx reintentable. Ningún mensaje incluye la clave.
+- **Hilos:** la llamada corre como tarea del runtime async. El hilo que la pide espera en un canal mientras sondea `RequestControl`, y una cancelación o un vencimiento avisan a la tarea. `backend_opencode::wait` hace lo mismo para la lista de modelos y la comprobación de uso. No se agregó ningún `block_on` (guarda `host::threads`).
+- **Comandos de Configuración** (`ai_tasks`):
+  - `ai_check_health` con OpenCode consulta `/v1/usage`, que responde solo a una clave válida con Go.
+  - `ai_list_models` arma las opciones desde la lista de Go. `supportsThinkingLevels` se activa con más de un esfuerzo de razonamiento.
+  - `models_context` recibe `AiHttpSettings` y con OpenCode usa `limit.context`.
+- **Búsqueda web:** sigue siendo de Ollama Cloud. `BackendProviderSettings` guarda aparte `search_url` y `search_key`, los ajustes de Ollama de la biblioteca, para no enviar la clave de OpenCode a ollama.com.
+- **Frontend:**
+  - `aiSettingsStorage` guarda en memoria las dos claves (`AiSessionKeys`) y nunca en localStorage. Expone `withoutAiKeys`, `requestAiKeyClear(field)` y `takeAiKeyClears()`.
+  - `useLibraryConfigSync` envía las dos claves y sus marcadores.
+  - `SettingsModal` agrega el selector Proveedor (botones táctiles), oculta Host con OpenCode y asocia la clave y los tres selectores de modelo a los campos del proveedor activo. Rust resuelve qué proveedor y qué modelos se usan.
+- **Diferencia de plataforma:** en Android, OpenCode Go usa el cliente HTTP de Rust con raíces empaquetadas, no el bridge Kotlin. El servicio en primer plano del bridge no cubre esas llamadas.
+- **Validaciones ejecutadas:**
+  - `cargo test -p notia-backend-core`: 897 pruebas aprobadas. Incluye `each_provider_keeps_its_own_credential_and_models`, el completado desde una biblioteca con OpenCode, `the_ai_section_keeps_the_provider_and_the_settings_of_both` y las claves de OpenCode en `keep_stored_ai_key`.
+  - `cargo test -p notia-app`: 612 pruebas aprobadas y 1 fallida, `endpoint_accepts_standard_bot_token_shape`. Esa prueba de Telegram ya fallaba antes: se cae cuando otra prueba fija el rol del dispositivo y pasa sola. Las nuevas pruebas cubren la lista de modelos, el esfuerzo de razonamiento, la traducción de mensajes, el cuerpo, la respuesta completa, el SSE, los errores HTTP, la cancelación de una llamada en curso y la guarda de hilos.
+  - `cargo clippy` no muestra advertencias en los archivos nuevos.
+  - `cargo check -p notia-app --target aarch64-linux-android` con el NDK 30.0.16248370: compila.
+  - `tsc -b` y ESLint de los archivos tocados: sin errores.
+  - Vitest: 766 pruebas aprobadas, incluidas las nuevas de `aiSettingsStorage`, y 10 fallidas en 8 archivos que ya fallaban antes. Fallan porque Node 26 deja `localStorage` sin definir en jsdom (`themeStorage`, `MarkdownPropertiesPanel`). No tienen relación con este cambio.
+  - Contra el servidor real: `/v1/models` sin clave devuelve la lista con la forma que se parsea, y un chat o `/v1/usage` con una clave inválida devuelve 401.
+- **Pendientes:**
+  - Probar con una API key real de Go: un chat con herramientas, una Tarea IA, Meeting y Telegram con un modelo como `glm-5.3` o `kimi-k3`, en Windows, Linux y Android.
+  - Confirmar si algún modelo de razonamiento (por ejemplo DeepSeek) exige recibir de vuelta su `reasoning_content` entre rondas con herramientas. El mensaje del proveedor no lo guarda hoy.
+
+## Estado sincronizado de esta iteración: router estable a temperatura baja, pedidos largos como tarea y notas de reuniones legibles
+
+**Pedido.** Con el 9B, la persona repitió el pedido de los status del equipo (2.661 caracteres pegados, más «las últimas transcripciones de reuniones»). El turno pasó así:
+- No se creó tarea.
+- El chat corrió 18 rondas y 14 herramientas: buscó tickets, listó las reuniones guardadas sin leerlas y dejó 3 comentarios.
+- Terminó con «El modelo no redactó la respuesta final».
+
+**Causas** (diagnóstico con `backend_operation_journal` y el prompt real del router contra el 9B).
+- **El router decidía distinto cada vez.** Va sin thinking (`quick_provider`), pero con la temperatura del modelo (1). En 6 corridas del mismo mensaje cambiaron las áreas (agenda, reunión, biblioteca), `sources` dio 0, 1, 1, 1, 2 y 4, y una vez eligió «conversación».
+- **El 9B no cuenta bien las fuentes del material pegado.** A temperatura 0,1 respondió siempre `task: true`, pero con `sources: 1`.
+- **Sin acceso a las notas.** El turno cargó solo «reunion» y «tareas». `read_library_documents`, que lee las notas, es del área biblioteca.
+
+**Cambios.**
+- **Temperatura del router.**
+  - `ProviderRequest.classifying` (con `serde(default)`) hace que `OllamaAgentProvider::call_options` mande `temperature = CLASSIFYING_TEMPERATURE` (0,1).
+  - Lo usan la llamada de ruteo (`complete_with(…, classifying = true)`) y el re-ruteo de `area_router`, que además va sin thinking.
+- **Pedidos largos.** `RouterDecision::is_task(request)` crea la tarea cuando el router dice `task` y además cuenta 3 fuentes o más, o el último mensaje tiene al menos `LONG_TASK_REQUEST_CHARS` (1.200) caracteres.
+- **Notas de las reuniones.** `parse_router_answer` aplica `with_meeting_notes`: si la ruta incluye «reunion» y se ofrece «biblioteca», la agrega al final. `tools_for_areas` la carga entera o, si no entra, solo sus lecturas.
+- **Prueba con el prompt real** (9B, temperatura 0,1):
+  - «¿me darías la lista?» de las acciones IA: 1 fuente, sin tarea.
+  - «Dame el informe»: 0 fuentes, sin tarea.
+  - «Leé las últimas 4 reuniones…»: 4 fuentes, tarea.
+  - «Revisá las últimas meet…»: 3 fuentes, tarea.
+  - «¿Qué tengo en la agenda mañana?»: 1 fuente, sin tarea.
+  - El mensaje largo de los status: `task: true`, así que ahora es tarea por su largo.
+
+**Validaciones.**
+- `cargo test`: core 895 y app 603 OK.
+- `clippy` sin avisos nuevos; `cargo check` de Android OK.
+- La prueba `endpoint_accepts_standard_bot_token_shape` falla a veces en la corrida completa porque otra prueba deja el dispositivo como «no atiende Telegram»; es anterior a este cambio.
+
+**Pendiente.** Repetir el pedido de los status con la app reiniciada y ver que cree la tarea con un paso por reunión.
+
+## Estado sincronizado de esta iteración: modelos que rechazan thinking y conteo de fuentes del router
+
+**Pedido.** La persona cambió el modelo local a `eriktonon/gemma4-uncensored:12b`.
+
+**Prueba directa contra Ollama.**
+- Capacidades que declara: `tools`, `vision` y `audio`; no declara `thinking`.
+- Las herramientas vuelven como `tool_calls` estructurados y, después del resultado, contesta en español.
+- Con `think: true`, Ollama responde 400: `"… does not support thinking"`.
+- Con 49.152 de contexto ocupa 8,1 GB, 100% en la GPU (RTX 4070 SUPER de 12 GB), y genera unos 49 tokens por segundo.
+- Para «Leé las últimas 4 reuniones…», el router contó `sources: 1`.
+
+**Cambios.**
+- **Thinking rechazado** (`services/ai_service.rs`).
+  - `run_ollama_chat`, `run_ollama_tool_chat`, `stream_ollama_chat_with_cancellation` y `stream_ollama_tool_chat_with_cancellation` envuelven a sus versiones `*_once`.
+  - Si Ollama rechaza la llamada con «does not support thinking» y se había pedido thinking (`refuses_thinking`), anotan el modelo con `remember_without_thinking`, que guarda URL y modelo en un conjunto del proceso. Después repiten la llamada con `think: false`.
+  - Las llamadas siguientes de ese modelo salen sin thinking desde el principio (`thinking_for`).
+  - El rechazo llega antes de cualquier delta, así que el reintento del stream no duplica texto.
+  - Cubre el agente, el router, Meeting y las Tareas IA, que pasan todas por estas funciones. Android no las compila, porque usa su puente Kotlin.
+- **Router.** `with_task_choice` aclara que cada reunión, nota, correo o página a leer es una fuente: «las últimas 4 reuniones» son 4, y «las últimas reuniones» sin número son al menos 3. Con ese texto, el modelo nuevo contó bien los cinco casos probados (lista de acciones 1, cuatro reuniones 4, «las últimas transcripciones» 3, «Dame el informe» 1, agenda 1).
+
+**Validaciones.**
+- `cargo test`: core 895 OK; app 602 OK más la prueba inestable `endpoint_accepts_standard_bot_token_shape`, que pasa sola. Prueba nueva: `a_model_that_refuses_thinking_is_asked_without_it`.
+- `clippy` sin avisos nuevos; `cargo check` de Android OK.
+- Pruebas manuales contra Ollama con el modelo real.
+
+**Pendiente.**
+- Usarlo en Notia con una Tarea IA real.
+- El recuadro «pensando» queda vacío con este modelo, porque no razona.
+
+## Estado sincronizado de esta iteración: texto pegado como fuente, resultado de todos los pasos y respuestas vacías sin thinking
+
+**Pedido.** La persona pegó por Telegram los status del equipo de dos días y pidió volcarlos, junto con las últimas reuniones, al Task Manager. Pasó esto:
+- El Planificador convirtió lo que contaba cada persona («Subir corrección de bugs», «Publicar tema tarjetas en QAS») en pasos de la tarea.
+- Nunca leyó las reuniones.
+- La Revisión aprobó sin RESULTADO, así que el mensaje final trajo solo el informe del paso 7.
+- La pregunta siguiente («¿lo colocaste como comentarios?») terminó en «La IA no devolvió contenido ni solicitó herramientas».
+
+**Causas y cambios.**
+- **Guía del Planificador.** `ONE_SOURCE_AT_A_TIME`, `agent_prompt_planner.md` y la copia por defecto agregan tres reglas:
+  - El texto pegado en el pedido es una fuente: un paso por bloque, por persona o por fecha.
+  - Lo que hace cada persona es información para volcar, nunca un paso propio.
+  - Cada fuente que nombra el objetivo tiene sus pasos: con «las últimas reuniones», un paso que las lista y uno por reunión.
+- **Guía de la Revisión.** `phase_guidance` y `agent_prompt_review.md`: comprobar que se trabajó cada fuente que nombra el objetivo y, si falta alguna, rehacer con un paso por cada una. Al aprobar, escribir siempre RESULTADO.
+- **Resultado sin RESULTADO.** `AiTask::apply_review` usa `steps_digest`: con un solo paso hecho, su informe; con varios, cada uno bajo «**N. título**», recortado a 800 caracteres (`MAX_DIGEST_REPORT_CHARS`). Esto reemplaza al informe del último paso solo, que contaba únicamente su parte.
+- **Reuniones guardadas que no se leían.** Las herramientas estaban (los hablantes se nombraron el 04/12 a las 18:12), pero el plan nunca incluyó leer las reuniones, y nada decía dónde está lo que se dijo. Se agrega el mismo texto en tres lugares:
+  - la `note` de `list_saved_meetings` (`saved_meetings_view`);
+  - la guía de Meeting (`prompt_guidance`);
+  - `ONE_SOURCE_AT_A_TIME` y `agent_prompt_planner.md`.
+
+  El texto dice:
+  - Lo dicho está en la nota de la reunión: arriba las Notas IA (decisiones, temas y tareas de seguimiento) y abajo la transcripción.
+  - La nota se lee entera con `read_library_documents`; entra en una llamada, porque las notas pesan entre 17 y 47 KB y el límite es 200.000 caracteres.
+  - «Las últimas reuniones» sin un número son las de los días que cubre el pedido, o las de la última semana, nunca una sola.
+  - El plan lleva un paso que las lista con `list_saved_meetings` y uno por reunión que lee su nota y vuelca lo que sale de ella.
+- **Respuesta vacía de un modelo que razona.**
+  - `ProviderRequest` tiene `without_thinking`, con `serde(default)`.
+  - El agente lo activa en las rondas que siguen a una respuesta vacía (`empty_responses > 0`), y `max_empty_responses` pasa de 1 a 2.
+  - `OllamaAgentProvider::think_for` manda `think: false` en esas llamadas.
+  - Las demás construcciones de `ProviderRequest` (router, continuación, verificaciones) quedan en `false`.
+- **Plataformas.** Son cambios de core y del proveedor Ollama, sin diferencias de plataforma; Android compila.
+
+**Validaciones.**
+- `cargo test`: `notia-backend-core` 895 OK (pruebas nuevas `a_model_that_answers_nothing_while_thinking_is_asked_without_it`, el resumen de varios pasos en `an_approval_without_a_result_leaves_the_last_report` y aserciones de la guía) y `notia-app` 602 OK.
+- `clippy` sin avisos nuevos; `cargo check` de Android OK.
+
+**Pendiente.**
+- Repetir el pedido de los status con el modelo local y ver que lea las reuniones y vuelque cada bloque como comentario.
+- Las bibliotecas que ya tienen sus propios `.agent/promps/agent_prompt_*.md` conservan su texto. La guía nueva llega igual por `phase_guidance`, que va siempre en el prompt de sistema.
+
+## Estado sincronizado de esta iteración: Tareas IA automáticas solo con tres fuentes o más, y el resultado es el trabajo
+
+**Pedido.** «Las acciones de IA las desactivé todas, ¿me darías la lista?» se convirtió en una Tarea IA, y «Dame el informe» en otra, aunque eran pedidos simples. Además, la primera tarea terminó sin la lista: el mensaje final decía «Si querés que siga así mismo, podés confirmar…».
+
+**Causas y cambios.**
+- **El router decidía la tarea solo con un sí o no.**
+  - El modelo de ruteo (local, chico) respondía `"task": true` para pedidos que resuelve una sola herramienta.
+  - `with_task_choice` ahora pide también `"sources"`: cuántas fuentes distintas hay que leer de a una. Aclara que una lista que trae una herramienta de Notia (acciones IA, Tareas IA, tickets, gastos, eventos, hábitos) es 1 fuente. Suma como casos `false` listar, mostrar, contar o resumir lo que tiene un módulo, y pedir el resultado, el informe o el estado de una Tarea IA o de algo que ya hizo el asistente. Trae un ejemplo con `false`.
+  - `parse_router_answer` lee `sources`, como número o como texto, en `RouterDecision::task_sources`.
+  - `RouterDecision::is_task` exige `task == true` y `sources >= MIN_TASK_SOURCES` (3). `route_turn_areas` usa esa regla, y una respuesta sin `sources` no crea tarea.
+  - El log del router muestra las fuentes contadas.
+- **Aprobación sin RESULTADO.**
+  - `AiTask::apply_review` usaba los COMENTARIOS de la revisión como resultado cuando faltaba la sección RESULTADO. Así una pregunta de la revisión llegó a Telegram en lugar de la lista.
+  - Ahora el resultado es el informe del último paso hecho, como ya decía `finished_message`. Los comentarios siguen en `reviews[].feedback`.
+- **Plataformas.** Son cambios de core sin diferencias entre Windows, Linux y Android; Android compila.
+
+**Validaciones.**
+- `cargo test`: `notia-backend-core` 894 OK, con las pruebas nuevas en `the_router_says_when_a_request_is_a_task` y `an_approval_without_a_result_leaves_the_last_report`.
+- `notia-app`: 601 OK. `endpoint_accepts_standard_bot_token_shape` falla solo en la corrida completa y pasa sola; es anterior a este cambio.
+- `clippy` sin avisos nuevos en el código tocado; `cargo check` de Android OK.
+
+**Pendiente.**
+- Probar con el modelo local que «dame la lista de las acciones IA» se conteste en el chat.
+- Probar que «revisá las últimas reuniones y volcalo en el Task Manager» siga creando una tarea.
+
+## Estado sincronizado de esta iteración: herramientas de reuniones guardadas ofrecidas y Tareas IA que se replanifican solas
+
+**Pedido.** La tarea «revisá las últimas reuniones y nombrá a los hablantes» falló dos veces con «Ejecutor: El documento ya existe: Identificacion_Hablantes_….md» y no se recuperó sola. Los pasos decían «La herramienta solicitada no está disponible para esta operación», y el modelo escribió notas `Identificacion_Hablantes_*.md` en lugar de nombrar a los hablantes. Las tres reuniones guardadas siguen con «Hablante N».
+
+**Causas y cambios.**
+- **Herramientas nunca ofrecidas.**
+  - `TauriBackendToolExecutor::supported_tool_names` nombra las herramientas de Meeting una por una, y le faltaban `list_saved_meetings`, `rename_meeting_speakers` e `identify_meeting_speakers`. El catálogo, la guía y el ejecutor las tenían, pero el pool del pedido las filtraba, así que el modelo no las veía y sus llamadas daban «no está disponible».
+  - Se agregaron. La regresión `every_meeting_tool_of_the_catalog_has_an_adapter` exige que estén todas las de `MEETING_READ_TOOLS` y `MEETING_WRITE_TOOLS`.
+- **Un error de la vista previa cortaba la corrida.**
+  - En `agent.rs`, antes de pedir una confirmación (o de aplicarla con «Confirmar todos»), `executor.preview` valida la llamada. Solo `InvalidInput` volvía al modelo; cualquier otro error terminaba la corrida.
+  - `create_library_note` sobre un archivo existente devuelve `Conflict` («El documento ya existe»). Eso terminaba el paso y, con él, la tarea.
+  - Ahora `is_fixable_by_the_model` devuelve al modelo, como resultado fallido de la herramienta, `InvalidInput`, `NotFound`, `Conflict`, `Forbidden` y `Unsupported`, para que corrija la llamada. Storage, proveedor, tiempo e Internal siguen cortando.
+  - La prueba `invalid_preview_input_returns_to_the_model_without_confirmation` cubre los tres casos.
+- **Replanificación automática** (`AiTask::recover`, `MAX_RECOVERIES = 2`).
+  - Cuando un paso falla, la tarea vuelve a planificar lo que falta en lugar de fallar. Un paso falla por error de la corrida, por un corte agotado, por quedar sin informe tras los reintentos o por «NO TERMINADO».
+  - Conserva los pasos hechos (`replan(None, false)`). En `recovery` guarda el motivo y el informe del paso que falló (hasta 1.500 caracteres), y cuenta el intento en `recoveries`.
+  - `planner_request` le pasa al Planificador lo hecho, qué falló («intento N de 2») y la indicación de ir por otro camino: otra herramienta que exista, reemplazar el documento o cambiarle el nombre, o preguntar con `request_user_clarification`.
+  - `set_plan` y el `replan` de la persona limpian `recovery`. `resume` (la persona reanuda) reinicia `recoveries`.
+  - Al agotar los intentos, la tarea falla con «Ya había planificado de nuevo N veces sin lograrlo».
+  - Mientras replanifica, el panel dice «Un paso falló: planifica de nuevo lo que falta (N de 2)». Los pasos nuevos se ven como «Corrección N».
+  - Los campos nuevos de `task_json` tienen `serde(default)`: las tareas guardadas antes se leen igual.
+- **Planificador y Review** que fallan por un error que no es del proveedor se reintentan como un corte (`MAX_RUN_RETRIES`) antes de fallar.
+- **Plataformas.** El runner corre en la computadora con los servicios de la biblioteca y nunca en Android. El cambio está en el core y el runner, sin diferencias de plataforma; Android compila (`cargo check --target aarch64-linux-android`).
+
+**Validaciones.**
+- `cargo test`: `notia-backend-core` 893 OK y `notia-app` 602.
+- En `notia-app`, `endpoint_accepts_standard_bot_token_shape` falló una vez (es la prueba inestable de siempre) y pasa sola.
+- `clippy` sin avisos nuevos en el código tocado.
+- `cargo check` de Android OK.
+
+**Pendiente.**
+- Correr de nuevo la tarea de reuniones con el modelo local: reiniciarla, porque el plan viejo nombra pasos de notas.
+- Comprobar que ahora use `list_saved_meetings` e `identify_meeting_speakers`, y ver una replanificación real en el panel.
+
+## Estado sincronizado de esta iteración: thinking en los chats efímeros y nombres de hablantes buscados por la IA
+
+**Pedido.** En el chat lateral de la Tarea IA seguía sin verse el pensamiento. La tarea «revisá las últimas reuniones y nombrá a los hablantes»:
+- tomó solo la reunión abierta;
+- el Ejecutor pidió los nombres a la persona en lugar de deducirlos;
+- el segundo paso falló con un «NO TERMINADO» que terminaba en una pregunta.
+
+**Causas y cambios.**
+- **Thinking en los chats efímeros.**
+  - `AiTaskEphemeralChat`, `WorkflowEphemeralChat` y `MeetingEphemeralChat` pasaban `streamingThinking=""` y sus runtimes no enviaban `onThinkingDelta` a `startChatTurn`.
+  - Ahora cada runtime acepta `onThinkingDelta` y cada chat guarda el texto en un estado de presentación que se limpia con cada turno.
+- **Primera ronda en los chats.** `stream_every_round` se activa también para los canales `App` y `Meeting`, no solo para las fases de las tareas. Las rondas con texto y llamadas ya se transmitían así después del primer resultado; el camino es el mismo (`AssistantNote` y separación de párrafos). Telegram y Publicado no cambian.
+- **`identify_meeting_speakers {meeting?}`** (escritura, confirmación «Buscar los nombres de los hablantes»).
+  - Corre la pasada de nombres del repaso automático (`MeetingRecord::naming_request`, `meeting_review::parse_speaker_names` y `apply_speaker_names`) con la configuración de IA de la biblioteca (`library_ai_settings`, desde `ia` de su configuración).
+  - **Reunión guardada:** lee el archivo, aplica los nombres y, si cambió alguno, `rewrite_saved_meeting` escribe la nota y el archivo.
+  - **Reunión abierta:** usa la bandera `generating` para no pisar el repaso automático y aplica los nombres solo si sigue abierta la misma reunión. Si está finalizada y tiene nota, la reescribe (`open_note_target` y `save_open_note`, compartidos con `rename_meeting_speakers`).
+  - Responde `named`, `stillUnnamed` y `noteUpdated` (`identified_view`), con la indicación de no inventar a los que siguen sin nombre.
+  - La vista previa lista los hablantes sin nombre. Si no hay ninguno, falla antes de preguntar.
+- `meeting_tools::unnamed_speakers` y el conteo de `list_saved_meetings` usan `meeting_review::is_default_speaker_name`, en lugar de una copia propia.
+- **Guía.**
+  - La guía de Meeting dice que `get_meeting_overview` trae solo la abierta, y que «las reuniones», «las últimas» o «las de hoy» son las guardadas, para listar con `list_saved_meetings` y trabajar de a una por su id.
+  - Para nombrar hablantes, primero `identify_meeting_speakers`, sin pedirle los nombres a la persona antes; `rename_meeting_speakers` queda para los nombres que da la persona.
+  - El Ejecutor (`phase_guidance` y `agent_prompt_executor.md`) no cierra un paso con una pregunta: usa `request_user_clarification` y sigue.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 891 aprobados. Se ampliaron las pruebas de Meeting con la vista previa y la respuesta de `identify_meeting_speakers`.
+- `cargo test -p notia-app --lib`: 601 aprobados, sin fallos. `the_agent_names_the_speakers_of_a_saved_meeting` cubre también la reunión guardada que ya tiene todos sus nombres: no llama a la IA.
+- `tsc -b`: sin errores. `eslint` de los chats tocados: sin avisos.
+- Vitest: 765 aprobados. Fallan los mismos 8 archivos de antes, por falta de `localStorage`.
+- `cargo clippy`: sin advertencias nuevas.
+- `cargo check --target aarch64-linux-android`: compila.
+
+**Pendiente.**
+- La pasada de nombres con IA sobre una reunión guardada no tiene prueba automática, porque necesita un proveedor. Repetir la tarea con el modelo local y las reuniones de hoy.
+
+## Estado sincronizado de esta iteración: thinking desde la primera ronda, chat de la tarea entre pestañas, pasos con nombre, informes de pasos y hablantes de reuniones guardadas
+
+**Pedido.** En Tareas IA, el recuadro «pensando» del Planificador y del Ejecutor mostraba solo los puntos. Cambiar de pestaña cortaba la respuesta del chat lateral de la tarea. Tras ajustar el objetivo, los pasos aparecían como «Cumplir el objetivo». Las fases debían poder leer la salida de un paso concreto, como el agente de Telegram. La tarea de reuniones informó que no había herramienta para nombrar a los hablantes de reuniones guardadas.
+
+**Causas y cambios.**
+- **Thinking en vivo** (`agent.rs`, `backend_runtime.rs`).
+  - Causa: el agente solo transmitía (`stream_chat`, que publica `ThinkingSummary`) las rondas posteriores a un resultado de herramienta (`stream_final_response && had_tool_result`). La primera ronda de cada fase iba por `tool_chat`, sin eventos, y el Planificador suele pensar ahí todo el plan.
+  - `AgentRuntimeOptions.stream_every_round` (por defecto `false`) transmite todas las rondas. `execute_backend_request` lo activa solo para las fases de Tareas IA (`request.ai_task`); los chats siguen igual.
+  - Si una ronda transmitida devuelve solo marcado, se repite sin transmitir, como antes.
+- **Chat lateral de la tarea entre pestañas** (solo presentación).
+  - Causa: `NotiaRightPanel` desmontaba `AiTaskEphemeralChat` al salir del contexto de Tareas IA, y el desmontaje abortaba el turno. Además, `AiTasksView` vaciaba el foco al desmontarse.
+  - `NotiaRightPanel` mantiene montado el chat de la tarea, oculto (`hidden`), mientras el panel siga abierto. Cerrar el panel lo termina.
+  - `AiTaskEphemeralChat` conserva la última tarea enfocada cuando el foco queda en `null`; solo abrir otra tarea reinicia la conversación.
+  - `AiTasksView` ya no vacía el foco al desmontarse, y al montarse abre la tarea del foco si es de la misma biblioteca. Mientras carga el detalle de la tarea elegida, no publica un foco vacío.
+- **Pasos con nombre** (`ai_tasks/prompts.rs`, `ai_task_runner.rs`).
+  - `numbered_item` reconoce también `### 1. …`, `**1.** …` y `Paso 1: …`.
+  - `answer_steps` dice si la respuesta del Planificador trae pasos. Si no los trae, `plan_with_steps` hace una llamada corta sin herramientas (`complete_text`, 90 s) con `PLAN_REPAIR_SYSTEM` y `plan_repair_request` (el objetivo y la respuesta, recortada a 6.000).
+  - Si esa llamada falla o tampoco da pasos, `parse_plan` usa, como antes, los pasos escritos en el objetivo. Si no hay, el único paso se titula con la primera oración del objetivo (`goal_title`, 90 caracteres); «Cumplir el objetivo» queda solo para un objetivo vacío.
+  - La guía del Planificador (`phase_guidance` y `agent_prompt_planner.md`) pide títulos con la acción y su objeto.
+- **Informes de pasos** (`ai_tasks/tools.rs`, `prompts.rs`).
+  - `resolve_task_in(tasks, arguments, own)`: dentro de una fase, `get_ai_task` sin `task` lee la propia tarea. `TauriBackendToolExecutor.ai_task` lleva el id y `ai_task_runner::execute_tool` recibe `own_task`.
+  - En el esquema, `task` deja de ser obligatorio.
+  - `STEP_REPORTS` se suma a la guía de las tres fases: para leer completo un informe, `get_ai_task` con `step`.
+  - La marca de recorte de los informes dice `get_ai_task con step = N`.
+- **Hablantes de reuniones guardadas** (`meeting_tools.rs`, `meeting.rs`, `meeting_history.rs`).
+  - Herramienta de lectura `list_saved_meetings {query?, limit?}`. Usa `meeting_history::saved_archives` (ahora `pub(crate)`) y devuelve, de la más nueva a la más vieja:
+    - `meeting`, título, fecha, minutos y `note`;
+    - `speakers` con `speaker` y `name`;
+    - `unnamedSpeakers`, la cantidad de nombres «Hablante N» (`is_generic_speaker_name`).
+    - Trae 10 por defecto, hasta 30.
+  - Herramienta de escritura `rename_meeting_speakers {meeting?, speakers: [{speaker, name}]}`, hasta 20, con confirmación «Nombrar a los hablantes».
+    - El hablante se indica por id o por su nombre actual, sin distinguir mayúsculas (`resolve_speaker_renames`).
+    - `apply_speaker_renames` valida todo sobre una copia antes de cambiar.
+    - Un hablante desconocido falla toda la llamada y lista los hablantes reales.
+  - Sin `meeting`, o con el id de la reunión abierta, la herramienta cambia la reunión abierta. Si está finalizada y tiene nota, `save_note` la reescribe. Un conflicto (nota editada) la deja como está y responde `noteUpdated: false`.
+  - Con el id de una reunión guardada que no está abierta, lee el archivo (`read_archive`, ahora `pub(crate)`) y aplica los nombres.
+    - `rewrite_saved_meeting` reescribe la nota con `write_note_here`, con la revisión guardada como previa. Esto escribe también el archivo y el índice.
+    - Si la nota no existe o cambió, escribe solo `.notia/meetings/<id>.json`, así el historial muestra los nombres. Nunca recrea una nota borrada.
+  - `preview_agent_tool` recibe la biblioteca y muestra la reunión guardada que se cambia («Hablante 1 → Brenda»).
+  - `MeetingRecord::speaker_names` expone `(id, nombre)`.
+  - La guía de Meeting indica usar `rename_meeting_speakers` para nombrar, nunca `correct_meeting_transcript`.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 891 aprobados. Pruebas nuevas:
+  - `a_run_that_streams_every_round_shows_its_first_thinking`;
+  - `a_phase_reads_the_whole_report_of_a_step_of_its_own_task`;
+  - `speakers_are_named_by_id_or_by_their_current_name`;
+  - `the_saved_meetings_say_which_speakers_have_no_name`.
+  - Se ampliaron `the_plan_is_read_from_numbered_lines_or_bullets` (formatos y título del objetivo) y `the_planner_and_the_executor_work_one_source_at_a_time`.
+- `cargo test -p notia-app --lib`: 600 aprobados.
+  - Prueba nueva: `the_agent_names_the_speakers_of_a_saved_meeting`, con una biblioteca real en una carpeta temporal. Cubre la nota y el archivo, la nota editada que se conserva y un hablante o reunión desconocidos.
+  - El único fallo es `endpoint_accepts_standard_bot_token_shape`, que ya fallaba antes y pasa sola.
+- `tsc -b`: sin errores. `eslint` de `src/modules/ai-tasks` y `NotiaRightPanel.tsx`: sin avisos.
+- Vitest: 765 aprobados.
+  - Prueba nueva: `keeps the turn running on another tab and the task when the view lets go of it`.
+  - Se actualizó `tells the side chat which part of the workflow the person tapped`: al salir, el foco queda y la tarea se reabre.
+  - Fallan los mismos 8 archivos que ya fallaban, por falta de `localStorage` en este Node.
+- `cargo check --target aarch64-linux-android`: compila.
+- `cargo clippy`: sin advertencias en las líneas nuevas.
+
+**Pendiente.**
+- Ver con el modelo local (qwen3.5) el recuadro «pensando» del Planificador.
+- Correr una tarea real de reuniones que nombre hablantes de reuniones guardadas.
+- Probar el cambio de pestaña con el chat lateral en Android.
+
+## Estado sincronizado de esta iteración: el final de una Tarea IA vuelve al canal donde se pidió
+
+**Pedido.** Cuando termina una Tarea IA pedida por Telegram o desde un chat de IA de la app (el principal o el desplegable), ese canal tiene que avisar el estado final con un resumen de cómo terminó. Si se pidió un informe, tiene que traer el informe.
+
+**Antes.** Solo Telegram recibía `finished_message`, y además para cualquier origen. En la app el resultado se veía en Tareas IA, pero el chat donde se pidió no decía nada. El mensaje traía solo el `RESULTADO` del Review, que este escribía como «qué se hizo y dónde quedó».
+
+**Cambio.**
+- **Contrato.**
+  - `AgentRequest.origin_chat` (opcional, serializado solo si existe) es la ruta lógica del chat guardado de la app donde se hizo el pedido. Lo completa `ai_chat::TurnSetup` con la ruta del chat del turno. Los chats transitorios (Meeting, tablero publicado) no lo tienen.
+  - `TauriBackendToolExecutor.origin_chat` lo pasa a `ai_task_runner::execute_tool` para `create_ai_task`. `answer_with_ai_task` lo pasa a `create_from_turn`.
+  - `AiTask.origin_chat` (con `serde default`) se guarda solo cuando el origen es la app.
+- **Final** (`ai_task_runner::finish`). En todo estado final salvo `Cancelled`:
+  - si la tarea tiene `origin_chat`, `ai_chat::post_task_message` agrega un mensaje de Notia al final de ese chat con `chat_history::append_turn` y emite `ai-chat-message` `{libraryId, path, message}`;
+  - como antes, el mensaje va también al Telegram del Owner (`owner_chat`).
+  - Un chat borrado o que no se puede escribir solo deja una línea en el log.
+  - Un turno que corre en ese mismo chat no pisa el mensaje: `append_last_messages` agrega a lo que el archivo ya tiene.
+- **Mensaje** (`ai_tasks::prompts::finished_message`).
+  - **Completada:** «**Terminé la tarea «T»** · N de M pasos hechos.» seguido del resultado del Review. Sin resultado, va el informe del último paso hecho.
+  - **Fallida, interrumpida u otro estado:** el estado con su verbo («falló», «se interrumpió»), los pasos hechos, el **Motivo**, «Hasta dónde llegó» (✓ por paso hecho, ✗ con las primeras 300 letras del informe del que falló), cuántos faltaron, y cómo reanudarla.
+- **Informe.** La guía del Review (`phase_guidance`) y `agent_prompt_review.md` dicen que el `RESULTADO` llega a la persona por el canal donde pidió la tarea. Si el objetivo pide un informe, un resumen, una lista, una comparación o una respuesta, el `RESULTADO` es ese informe completo, armado con los informes de los pasos. Si no, es un resumen breve de cómo terminó.
+- **Interfaz.**
+  - `subscribeChatMessages` (`aiChatRuntime.ts`).
+  - `useChatSubmitMessage` agrega el mensaje al chat abierto si su ruta coincide; la vista solo representa lo que guardó Rust.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 887 aprobados. Nueva prueba: `the_end_of_a_task_says_how_it_ended_and_gives_the_report`.
+- `cargo test -p notia-app --lib`: 598 aprobados.
+  - Nueva prueba: `a_task_writes_how_it_ended_in_the_chat_it_was_asked_in`, con una biblioteca real en una carpeta temporal.
+  - El único fallo es `endpoint_accepts_standard_bot_token_shape`, que ya fallaba antes y pasa sola.
+- `tsc -p tsconfig.app.json`: sin errores.
+- Vitest de `views/chat` y `services/chat`: 67 aprobados. Falla `ChatWorkspaceView.phone.test.tsx`, que ya fallaba antes porque necesita `localStorage` y este Node no lo tiene.
+- `cargo check --target aarch64-linux-android`: compila.
+- `cargo clippy`: sin advertencias en las líneas nuevas.
+- Pendiente: una tarea real pedida desde el chat desplegable y otra desde Telegram, terminadas bien y con un paso fallido.
+
+## Estado sincronizado de esta iteración: Tareas IA automáticas y trabajo de a una fuente
+
+**Pedido.** Que un pedido grande como «Revisá las últimas meet y en base a eso volcalo en el task manager» cree solo una Tarea IA. Y que la tarea lea las fuentes de a una y vuelque lo que sale de cada una a medida que avanza, en lugar de leer todo y volcar al final. Vale para todo lo que no sea conversacional y requiera leer varios archivos o investigar.
+
+**Cambio.**
+- **Router** (`backend-core/src/tool_routing.rs`).
+  - `with_task_choice` suma al prompt del ruteo la clave `"task"`: true para leer o revisar varias fuentes o investigar para después hacer algo con eso. Es false para:
+    - una charla;
+    - una o dos lecturas, o resumir o consultar una sola reunión, nota o documento;
+    - una acción puntual;
+    - la respuesta a una pregunta del asistente;
+    - cuando la persona pide hacerlo ya en el chat.
+  - Con true, el router también da `"taskTitle"`.
+  - `RouterDecision` suma `task` y `task_title`, este recortado a 100 caracteres.
+- **Runtime** (`app/src/backend_runtime.rs`).
+  - `offers_ai_task` ofrece la elección solo si se cumple todo esto:
+    - el canal es `App` o `Telegram`;
+    - el actor es el Owner, con política `Persistent`;
+    - el turno no es una fase de tarea, un nodo de workflow, una corrida autónoma, una Acción IA ni un webhook;
+    - `create_ai_task` está entre las herramientas;
+    - el último mensaje no trae imágenes ni adjuntos, porque la tarea no los ve.
+  - Si el router responde `task: true` y no eligió el prompt conversacional, `answer_with_ai_task` responde el turno sin correr el agente (no hay llamada al modelo principal):
+    - arma el objetivo con `ai_tasks::turn::goal_from_turn`: el pedido y hasta 6 mensajes anteriores, dentro de `MAX_GOAL_CHARS`;
+    - crea la tarea con `ai_task_runner::create_from_turn` (Owner con memoria, `approve_all` en false);
+    - guarda pedido y respuesta en el journal y programa la reflexión del turno;
+    - responde con `created_reply`, que dice dónde seguirla, que las preguntas llegan por Telegram si se pidió por ahí y si este dispositivo no corre las tareas.
+  - Un pedido reintentado con la misma clave devuelve la respuesta guardada: no crea otra tarea. Si la creación falla, el turno sigue como siempre y el log `[notia:router]` lo dice.
+- **De a una fuente** (`ai_tasks/prompts.rs`). Las dos guías están en `phase_guidance`, que es de Rust, así que valen aunque la biblioteca tenga editados sus prompts de `.agent/promps`.
+  - `ONE_SOURCE_AT_A_TIME` va en la guía del Planificador. Primero lista las fuentes y arma un paso por fuente que la lea y aplique en ese mismo paso lo que sale de ella. Agrupa de a 2 o 3 si no entran en `MAX_STEPS`. Una investigación: un paso por pregunta o fuente que anota lo que encontró, y un paso final que integra.
+  - `APPLY_AS_YOU_READ` va en la guía del Ejecutor. Lee, aplica y recién después informa. Antes de crear, revisa que otro paso no lo haya creado ya. El informe dice lo que quedó hecho, no el texto leído.
+  - Los prompts por defecto `agent_prompt_planner.md` y `agent_prompt_executor.md` dicen lo mismo. El planificador ya no pide «juntar lo repetitivo» para lo que hay que leer y entender: eso queda para los cambios mecánicos.
+  - `prompt_guidance::ai_task_tools` le pide lo mismo al chat cuando procesa varias fuentes en el turno.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 886 aprobados. Pruebas nuevas:
+  - `the_router_says_when_a_request_is_a_task`;
+  - `the_goal_carries_the_request_and_the_conversation_before_it`, `the_title_is_the_routers_or_the_start_of_the_request` y `the_reply_says_where_to_follow_the_task`;
+  - `the_planner_and_the_executor_work_one_source_at_a_time`.
+- `cargo test -p notia-app --lib`: 599 aprobados. Prueba nueva: `only_the_owners_chat_requests_may_become_an_ai_task`.
+- `cargo check --target aarch64-linux-android`: compila.
+- `cargo clippy`: sin advertencias en las líneas nuevas.
+- Router real con `abliterant/qwen3.5-rana:9b`:
+  - `task: true`: «revisá las últimas meet y volcalo en el task manager», «investigá frameworks de agentes y armame una nota», «revisá las notas de Proyectos y armame un resumen de cada uno» y «pasá los tickets de pago de la carpeta Facturas a finanzas».
+  - `task: false`: «cargá un gasto», «hola», «¿qué tengo en la agenda mañana?», «creame un ticket», «leé la nota Ideas…» y «resumime la reunión de hoy». Este último salía true hasta que el prompt nombró «una sola reunión».
+- Pendiente:
+  - una tarea real de punta a punta con el modelo local, mirando que el plan tenga un paso por reunión;
+  - el mensaje en el chat de la app y en Telegram.
+
+## Estado sincronizado de esta iteración: el repaso de Meeting nombra primero y actualiza la nota guardada
+
+**Problema.** Con el modelo local `abliterant/qwen3.5-rana:9b`, las reuniones de hoy quedaron con «Hablante 1…7». La separación por audio funcionó (6 a 9 hablantes por reunión); lo que no llegó fueron los nombres. Con Ollama Cloud, las reuniones anteriores sí nombraban (3, 7 y 6 hablantes). El registro de cada reunión (`.notia/meetings/<id>.json`) mostró tres causas:
+- **10:07:** el repaso falló con «Ollama no pudo completar la solicitud». Era el desborde de contexto, ya corregido (ver «contexto de las llamadas del agente con Ollama local»).
+- **12:11:** el repaso quedó en `stage: cleanup`. La limpieza tardaba ~1 min por lote. Cuando empezó la reunión siguiente, el registro en memoria se reemplazó, `with_record` falló y el repaso se cortó antes de nombrar.
+- **13:01:** la nota se guardó a las 13:49, con la limpieza todavía en curso. La limpieza son 8 lotes de ~25 s; los nombres llegaron después, a las 13:52, y la nota guardada no se volvió a escribir.
+
+Repetí la llamada de nombres con esa transcripción contra el modelo local: en 4,7 s nombró a 6 de los 7 hablantes. El modelo sirve; el problema era el orden y el guardado.
+
+**Cambio** (`app/src/meeting.rs`).
+- `run_review` corre primero `review_names` (una llamada) y después `review_cleanup` (una por cada `CLEANUP_BATCH_CHARS`). Los nombres llegan en segundos, antes de que la persona guarde o empiece otra reunión.
+- `save_reviewed_note` vuelve a guardar la nota con `save_note` cuando termina el repaso, en la misma carpeta, si se cumplen tres condiciones:
+  - la reunión sigue siendo la actual;
+  - ya tenía nota guardada;
+  - el repaso nombró a alguien o limpió el texto (`reviewed_note_target`).
+- Si la persona editó la nota, `write_note_here` responde `Conflict` y la nota queda como está; solo se registra en el log.
+- `meeting_review.rs` documenta el nuevo orden.
+
+**Límite que sigue.** Si empieza otra reunión mientras el repaso limpia, la limpieza de la anterior se corta, como antes. Los nombres ya están puestos para entonces.
+
+**Validaciones.**
+- `cargo test -p notia-app --lib`: 597 aprobados. El único fallo es `endpoint_accepts_standard_bot_token_shape`, que ya fallaba antes de este cambio y pasa sola.
+  - Nueva prueba: `a_note_saved_during_the_review_is_written_again_with_it`.
+- `cargo test -p notia-backend-core --lib meeting`: 49 aprobados.
+- Vitest `MeetingReviewNotice.test.tsx`: 2 aprobados.
+- `cargo check --target aarch64-linux-android`: compila.
+- `cargo clippy`: sin advertencias nuevas en las líneas tocadas.
+- Pendiente: una reunión real con el modelo local, guardando la nota antes de que termine la limpieza.
+
+## Estado sincronizado de esta iteración: el router se vuelve a llamar cuando falta una herramienta
+
+**Pedido.** Con un modelo local más chico, gastar menos tokens. Cuando el modelo que trabaja después del router descubre que le falta una herramienta, el router se vuelve a llamar y la consulta sigue con las herramientas que faltaban.
+
+**Cambio.**
+- **`change_tool_areas` liviano** (`backend-core/src/tool_routing.rs`).
+  - Antes, la descripción listaba las 15 áreas con lo que contiene cada una, unos 2.800 caracteres (~900 tokens) en cada ronda de cada turno ruteado.
+  - Ahora dice solo para qué sirve y qué áreas tiene el turno. El esquema acepta:
+    - `need`: lo que el agente tiene que hacer, en una frase;
+    - `areas`, opcional: los ids, en el `enum`, sin descripción.
+  - `parse_switch_arguments` devuelve `AreaSwitch`:
+    - `Areas` cuando todas las áreas nombradas son válidas; reemplazan las actuales, como antes;
+    - `Need` cuando hay `need` (también `reason`, por compatibilidad) y no hay áreas válidas;
+    - error cuando no hay ninguna de las dos cosas, con la lista de ids válidos.
+- **Router a mitad del turno** (`backend-core/src/area_router.rs`).
+  - `AreaRouter(Arc<dyn AgentProvider>)` está en `AgentRuntimeOptions.area_router`, con el mismo patrón que `ContinuationJudge`.
+  - `areas_for` arma `reroute_prompt`, que incluye:
+    - las áreas ofrecidas, con su descripción;
+    - el último pedido de la persona;
+    - las áreas que ya tiene el turno;
+    - la necesidad.
+  - La llamada va sin herramientas ni thinking, con un tope de 30 s (`REROUTE_TIMEOUT`). La respuesta se lee con `parse_router_answer`.
+  - `agent::switched_areas` pone las áreas elegidas delante de las actuales (`joined_areas`). Así el agente no pierde lo que ya usaba. Sin router o sin respuesta legible deciden las palabras de la necesidad (`fallback_areas`).
+- **Herramienta no cargada** (`agent::run_agent_inner`). Si el agente llama a una herramienta que el actor puede usar pero cuya área no está cargada (o está solo con lectura):
+  - el bucle carga esa área para la ronda siguiente;
+  - contesta «… ya la cargué. Volvé a llamarla …»;
+  - no ejecuta la llamada, porque sus parámetros se adivinaron sin el esquema;
+  - cuenta como un cambio de área (`MAX_AREA_SWITCHES`).
+  - Pasado ese límite queda el error anterior (`unavailable_tool_error`).
+- **Runtime** (`app/src/backend_runtime.rs`). `area_router` usa el modelo de ruteo (`for_routing`) con `quick_provider`. Su contexto lo manejan `call_options` y `keep_loaded_context`, igual que el resto.
+- **Guía.** `prompt_guidance` ahora pide llamar `change_tool_areas` «diciendo en need lo que tenés que hacer».
+- **Escalón de 48k** (`ai_settings::TASK_CONTEXT_TOKENS`). Los escalones son 16k, 32k, 48k, 64k y 128k. Un turno de ~40.000 tokens pide 49.152 en lugar de 65.536.
+
+**Capacidad de `abliterant/qwen3.5-rana:9b` en esta PC.**
+- El modelo: Q4_K_M, 8,95B, arquitectura híbrida con atención completa cada 4 capas. Usa unos 32 KB de KV por token y se entrenó con 262.144 tokens de contexto.
+- El hardware: RTX 4070 SUPER de 12 GB, con unos 2,8 GB ocupados por otros procesos.
+
+Prueba con un prompt real de unos 39.000 tokens. La respuesta fue correcta en todos los casos.
+
+| `num_ctx` | Dónde corre | Lectura del prompt | Generación |
+|---|---|---|---|
+| 32.768 | 100 % GPU | se trunca a 16.386 tokens | 72 tok/s |
+| 49.152 | 100 % GPU | 4.448 tok/s, 8,8 s | 66 tok/s |
+| 65.536 | 12 % CPU / 88 % GPU | 3.684 tok/s, 10,6 s | 50 tok/s |
+| 131.072 | parte en CPU | 1.868 tok/s, 20,9 s | 11 tok/s |
+
+Con un prompt chico carga hasta 262.144: queda 55 % en CPU y genera unos 20 tok/s.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 881 aprobados. Pruebas nuevas:
+  - `a_run_that_lacks_tools_asks_the_router_and_keeps_its_areas`;
+  - `a_call_to_a_tool_not_loaded_loads_its_area`.
+  - Actualizadas: `every_module_routes_and_the_agent_can_change_areas` (necesidad, `reroute_prompt`, `joined_areas`) y la del escalón de 48k.
+- `cargo test -p notia-app --lib`: 597 aprobados.
+- `cargo check -p notia-app --lib --target aarch64-linux-android`: compila.
+- `cargo clippy`: sin advertencias en las líneas nuevas.
+- `reroute_prompt` contra el modelo local real, unos 830 tokens por llamada y 0,2 s con el modelo cargado. Eligió:
+  - «registrar lo que comió» → `salud`;
+  - «enviar un correo» → `correo`;
+  - «crear un evento» → `agenda`.
+- Pendiente: un turno real de Telegram mal ruteado que use `need` y termine bien.
+
+## Estado sincronizado de esta iteración: el router elige los contextos del prompt
+
+**Problema.** El «hola, andas por ahi?» de Telegram mandaba unos 210.000 caracteres (43.468 tokens). Lo medí con el turno real del journal y los archivos `.agent` de la biblioteca:
+- **Herramientas de 8 áreas, unos 105.000 caracteres.** El prompt del router le pide `{"areas": []}` para un saludo, pero `parse_router_answer` trataba la lista vacía como «sin respuesta». Caía entonces en `fallback_areas`, que carga biblioteca, tareas, rutina, agenda, correo, acciones, salud y gimnasio.
+- **Herramientas que van siempre, unos 19.500 caracteres** (27).
+- **Prompt de sistema, unos 81.000 caracteres:**
+  - todo `.agent` en cada turno: biografía (21.200), personas (21.000), habilidades (11.800), reglas (9.500), forma de hablar (6.200), memoria (3.700) y pensamientos (1.500);
+  - más el prompt base.
+
+**Cambio.**
+- **Áreas** (`backend-core/src/tool_routing.rs`). `RouterDecision.areas` es `Some(vec![])` cuando el router contesta una lista vacía: el turno lleva solo las herramientas de siempre y `change_tool_areas`. Sigue siendo `None` cuando la respuesta no se lee o solo nombra áreas que no se ofrecieron; ahí deciden las palabras.
+- **Contextos** (`backend-core/src/prompt.rs`).
+  - `optional_contexts` lista las partes opcionales que existen y no están vacías:
+    - `biografia`, `personas`, `pensamientos` y `habla`, solo con política `Persistent`;
+    - `habilidad:<archivo>` por cada habilidad, con su `name` y `description` o el comienzo del cuerpo.
+  - Van siempre: el prompt base, el personalizado, las reglas, la memoria y las palabras de transcripción.
+  - `keep_chosen_contexts` deja solo las elegidas. De `people.md` quedan igual las líneas de las personas nombradas en los últimos 6 mensajes: todas las palabras del nombre, de 3 letras o más, tienen que aparecer, así que «Juan» no trae a «Juan Pablo».
+- **Router.**
+  - `with_context_choice` le ofrece esa lista y le pide siempre la clave `"contexts"`. El ejemplo de `with_prompt_choice` también la incluye: sin eso, el modelo local copiaba el ejemplo y la omitía.
+  - `parse_router_answer(answer, offered, offered_contexts)` devuelve `contexts`. Descarta ids desconocidos y repetidos. Es `None` sin la clave, o si no se ofrecieron contextos: entonces se cargan todos, como antes.
+- **Runtime** (`app/src/backend_runtime.rs`).
+  - `route_turn_areas` carga las partes con `request_prompt_parts`, ofrece los contextos y deja la elección en `AgentRequest.prompt_contexts`. Es un campo nuevo, serializado y opcional, así que un turno retomado conserva la elección.
+  - `compose_request_system_prompt` aplica `keep_chosen_contexts`.
+  - El log `[notia:router]` muestra los contextos elegidos.
+
+**Resultado esperado** (estimado con 4,8 caracteres por token, la proporción del turno real):
+- «hola»: de unos 43.000 tokens a unos 9.000.
+- Un gasto: unos 22.000. Finanzas sola tiene 60 herramientas, unos 65.000 caracteres.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 879 aprobados. Pruebas nuevas:
+  - `the_router_picks_the_contexts_the_turn_reads`;
+  - `the_router_chooses_the_optional_contexts_and_named_people_stay`.
+  - Pruebas del router actualizadas: el saludo da `Some([])`, y las áreas no ofrecidas dan `None`.
+- `cargo test -p notia-app --lib`: 596 aprobados y 1 fallo, `telegram_service::tests::endpoint_accepts_standard_bot_token_shape`. Esa prueba falla igual sin estos cambios (con `git stash`): depende del rol global del dispositivo y pasa sola.
+- `cargo check --target aarch64-linux-android`: compila. `cargo clippy`: sin advertencias en los archivos tocados.
+- Router real con `eriktonon/bonsai-2-uncensored:27b` y el prompt que arma Notia, con una prueba descartable que ya borré:
+  - «hola, andas por ahi?» → `{"areas": [], "thinking": false, "prompt": "conversacion", "contexts": []}`;
+  - «cargá un gasto de 5000 en el super» → `areas ["finanzas"], contexts []`;
+  - «hoy tuve un día horrible en el laburo, me peleé con Leo» → `contexts ["biografia"]`, y Leo llega por estar nombrado.
+- Pendiente: un turno real de Telegram y del chat de la app con el modelo local, mirando el log `[notia:router]`.
+
+## Estado sincronizado de esta iteración: contexto de las llamadas del agente con Ollama local
+
+**Problema.** Con Ollama local, un turno de Telegram respondía «Ollama no pudo completar la solicitud». El registro de `ollama.service` decía `request (43468 tokens) exceeds the available context size (32768 tokens)` (HTTP 400). Las llamadas del agente (`OllamaAgentProvider`: `chat`, `stream_chat`, `tool_chat`, `stream_tool_chat`) no mandaban `num_ctx`, así que Ollama las atendía con el contexto con que el modelo ya estaba cargado. En ese caso eran 32.768 tokens, que había pedido una llamada anterior. Un turno con muchas herramientas no entra. Ollama Cloud ignora `num_ctx`, por eso antes no pasaba.
+
+**Cambio** (`app/src/backend_ollama.rs`):
+- `OllamaTransport::tool_chat` y `stream_tool_chat` reciben `options`.
+  - Escritorio lo agrega al cuerpo de `/api/chat` (`run_ollama_tool_chat`, `stream_ollama_tool_chat_with_cancellation`).
+  - Android lo manda al puente, y `AiBridgePlugin.kt` ya lo reenviaba.
+- `OllamaAgentProvider::call_options` calcula `num_ctx` para cada llamada con `ai_settings::task_options`, el mismo cálculo de las tareas sueltas:
+  - Suma los caracteres de los mensajes, las llamadas a herramientas y las definiciones de herramientas, más las imágenes y una reserva para la respuesta.
+  - Usa los escalones de 16k, 32k, 64k y 128k.
+  - Nunca pide más que el contexto del modelo.
+- `OllamaProviderConfig::with_max_context`: `backend_runtime` le pasa el menor contexto entre el modelo general y el de imágenes. Lo informa Ollama (`ai_tasks::models_context`, con la caché de `model_context`).
+- `keep_loaded_context`: por URL y modelo, una llamada nunca pide menos que el tamaño pedido en los últimos 5 minutos (el `keep_alive` de Ollama) ni más que el límite del modelo. Ollama recarga el modelo ante cualquier otro `num_ctx`, y eso cuesta segundos: sin esto, el ruteo de 16k y el agente de 64k lo recargarían dos veces por turno. Las tareas sueltas (`ai_tasks::complete` y `stream_complete`) también pasan por acá.
+
+**Costo en esta PC.** `eriktonon/bonsai-2-uncensored:27b` (Q2, ~8 GB) con 65.536 tokens queda 62 % en la RTX 4070 SUPER (12 GB) y 38 % en CPU, así que es más lento. El turno funciona, pero procesar ~43k tokens de prompt lleva tiempo.
+
+**Validaciones.**
+- `cargo test -p notia-app --lib`: 597 aprobados. Pruebas nuevas:
+  - `a_turn_asks_for_a_context_that_holds_its_tools`: unos 130.000 caracteres de herramientas piden 65.536; con un modelo de 40.000 tokens, 40.000.
+  - `a_loaded_model_is_not_asked_for_a_smaller_context`.
+- `cargo check -p notia-app --lib --target aarch64-linux-android`, con el NDK 30: compila.
+- `cargo clippy`: sin advertencias nuevas en los archivos tocados.
+- Ollama real: `num_ctx: 65536` cargó el modelo y respondió.
+- Pendiente: repetir el mensaje de Telegram y un turno del chat de la app con el modelo local.
+
+## Estado sincronizado de esta iteración: URL de Ollama sin esquema
+
+**Problema.** Escribir el Ollama de la computadora como `localhost:11434` o `127.0.0.1:11434` en Configuración → IA → Host no funcionaba. `normalize_ollama_url` (`backend-core/src/ai_settings.rs`) devolvía `https://ollama.com` para cualquier texto sin `://`. Al guardar, la configuración de la biblioteca quedaba apuntando a Ollama Cloud y la pantalla volvía a mostrar esa URL. El chat, el listado de modelos y las Tareas IA nunca llegaban al Ollama local: el registro de `ollama.service` no tenía ninguna llamada de Notia. Con `http://localhost:11434` sí funciona: el health check llega al servidor local y devuelve `eriktonon/bonsai-2-uncensored:27b`.
+
+**Cambio.** Una dirección sin esquema se toma como `http://` (un servidor de esta computadora o de la red, que Ollama sirve sin TLS), salvo `ollama.com` y `www.ollama.com`, que van por `https://`. Lo demás no cambia:
+- Las credenciales embebidas, otros esquemas y los endpoints heredados (`localhost:9991`) siguen volviendo a Ollama Cloud.
+- La ruta y la query se descartan.
+- El host se pasa a minúsculas.
+
+La ayuda del campo Host ahora dice «Para el Ollama de esta computadora: http://localhost:11434».
+
+**Nota de plataforma.** En esta PC `localhost` resuelve primero a `::1` y Ollama escucha solo en `127.0.0.1`. reqwest prueba la dirección siguiente y conecta. En Android, `localhost` es el teléfono, no la computadora.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 877 aprobados. Casos nuevos en `endpoints_are_reduced_to_scheme_and_host`.
+- `cargo test -p notia-app --lib`: 595 aprobados.
+- `npx tsc --noEmit`: sin errores.
+- `npx vitest run src/components/notia`: 10 fallas, las mismas sin este cambio. Este Node no ofrece `localStorage` en las pruebas («`--localstorage-file` was not provided»).
+- Prueba descartable (borrada) contra el Ollama de esta PC: `localhost:11434` normalizaba a `https://ollama.com`, y `http://localhost:11434` respondía «Conexion correcta con Ollama».
+- Pendiente: guardar `localhost:11434` en la app y chatear con el modelo local.
+
+## Estado sincronizado de esta iteración: bloque multicode
+
+**Pedido.** El editor Markdown tiene un elemento «Multicode»: un mismo código en varios lenguajes; al elegir un lenguaje se ve su código. Tiene que estar en los editores `.md` de Notia y en la wiki pública. La paridad entre ambos quedó como regla en `CLAUDE.md` («Elementos del editor Markdown y la wiki pública»).
+
+**Decisión.**
+- Sintaxis `{% multicode %}…{% endmulticode %}` con solo bloques de código cercados adentro, uno por lenguaje. Es la misma forma que los bloques de GitBook, así reutiliza su lectura, escritura, render y exportación. El lenguaje de cada pestaña es el del bloque (la primera palabra del fence); un bloque sin lenguaje se llama «Texto». No hay atributos: la nota no guarda qué pestaña está abierta.
+- Qué lenguaje se ve es solo estado visual. Al abrir la nota o la página se ve el primero, y elegir otro no cambia nada.
+- En el editor, el lenguaje se cambia con el selector propio del bloque de código (Crepe), no con un campo nuevo.
+- Un multicode que tiene algo más que bloques de código no es un multicode válido:
+  - el editor deja las etiquetas como texto (como cualquier bloque de GitBook inválido) y la nota no se pierde;
+  - el sitio muestra lo que hay adentro, sin pestañas.
+
+**Contrato.** Sin comandos nuevos. Formato persistido:
+
+````markdown
+{% multicode %}
+```JavaScript
+console.log(1)
+```
+
+```Python
+print(1)
+```
+{% endmulticode %}
+````
+
+HTML del sitio: el marcado de las pestañas de GitBook con la clase `ps-multicode` y `aria-label="Lenguajes"`; cada panel tiene el bloque de código del sitio (`ps-code-block`):
+
+```html
+<div class="ps-tabs ps-multicode">
+  <div class="ps-tabs-list" role="tablist" aria-label="Lenguajes">
+    <button type="button" role="tab" class="ps-tab" data-tab="0" aria-selected="true">JavaScript</button>…
+  </div>
+  <div class="ps-tab-panel" role="tabpanel" data-tab="0"><div class="ps-code-block" …>…</div></div>
+  <div class="ps-tab-panel" role="tabpanel" data-tab="1" hidden>…</div>
+</div>
+```
+
+**Implementación.**
+- **Formato del editor.** `gitbookMarkdown.ts` agrega el nodo `gitbookMulticode`: acepta solo hijos `code` (ignora párrafos vacíos) y se escribe con `container`. `gitbookSchema.ts` agrega `gitbook_multicode` con contenido `code_block+` (aislado).
+- **Menú.** `gitbookMenu.ts` suma «Multicode» al menú `/` con dos bloques, `JavaScript` y `Python`, con el ícono `Braces` (`notia-multicode`).
+- **Vista del editor.** `MulticodeView` (`gitbookBlockViews.ts`):
+  - encabezado con una pestaña por bloque (`role="tab"`, flechas ← →), **+** (agrega un bloque sin lenguaje al final y lo abre) y **×** (quita el lenguaje abierto; no aparece con uno solo);
+  - si el foco entra en un bloque (cursor, búsqueda), se abre su pestaña.
+- **Cómo oculta los bloques.** La vista no marca los bloques de código: un atributo en un bloque haría que ProseMirror lo vuelva a leer (en las pruebas con el `code_block` de commonmark eso rompía al destruir el editor). En su lugar pone `data-multicode` y `data-active` en su propio elemento, y un `<style>` en su encabezado con `:not(:nth-child(n)) { display: none }`. El CSP de la app y el del editor del Owner permiten estilos en línea.
+- **Estilos del editor.** `gitbook.css` (`.notia-gb-multicode*`): solo tokens, pestañas de 44 px de alto y los bloques sin su marco propio.
+- **Sitio.** `public_spaces/render/mod.rs` agrega `multicode` a `CONTAINERS` y `write_multicode`. `markdown::fenced_blocks` devuelve el lenguaje y el rango de cada fence con `pulldown_cmark`, y cada panel se escribe con `write_markdown` del fence, así que tiene números de línea, «Ajustar», «Copiar», resaltado y, si corresponde, Mermaid o fórmulas.
+- **Cambio de pestaña en el sitio.** `articleEnhancer.ts` (`wireTabs`) ya cambia las pestañas `.ps-tabs` por toque, click y flechas: no hizo falta código nuevo.
+- **Estilos del sitio.** `publicSpace.css` (`.ps-multicode`): pestañas en monoespaciada, paneles sin relleno y el bloque sin marco ni chip de lenguaje, porque la pestaña ya lo nombra.
+- **Exportación.** `gitbook_blocks/export.rs` quita las etiquetas y deja todos los bloques de código visibles.
+- **IA.** La guía del chat de la wiki (`prompt_guidance.rs`) nombra `{% multicode %}` entre los bloques que hay que conservar.
+
+**Límites.**
+- Las pestañas no se sincronizan entre varios multicode de una página: cada uno empieza en el primero.
+- En el teléfono, la barra de pestañas se desplaza de costado cuando no entran todas.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib -- public_spaces gitbook_blocks`: 74 aprobados. Casos nuevos:
+  - `a_multicode_shows_one_language_at_a_time`;
+  - `a_multicode_with_more_than_code_shows_what_it_holds`;
+  - `shows_every_language_of_a_multicode`.
+- Clippy de `notia-backend-core`: sin avisos en los archivos tocados.
+- `npx vitest run src/modules/public-space src/components/notia/views/markdown/gitbook`: 54 aprobados. Casos nuevos:
+  - lectura y escritura de ida y vuelta;
+  - multicode con un párrafo queda como texto;
+  - pestañas, flechas, agregar y quitar sin cambiar la nota al elegir;
+  - inserción desde el menú `/`;
+  - el sitio cambia de panel por click y flechas.
+- `npx tsc --noEmit -p tsconfig.app.json` y ESLint de los archivos tocados: sin errores.
+- `dist/` recompilado (`npm run build -- --minify=false`).
+- Chrome headless sobre el build con un servidor simulado (el HTML del sitio armado como lo escribe Rust):
+  - en el editor del Owner a 1280×800, cada pestaña muestra solo su bloque, también con el código en CodeMirror;
+  - en Vista previa, el panel cambia al hacer click y el chip de lenguaje no se ve;
+  - a 390×780 con toque, en el editor y en el sitio: el toque abre la pestaña y las pestañas miden 44 px; en el sitio la página no se desborda de costado;
+  - sin errores de consola.
+- Pendiente:
+  - probarlo en la app de escritorio con una nota real;
+  - probarlo en Windows;
+  - probarlo en un Android real (editor de notas con teclado virtual).
+
+## Estado sincronizado de esta iteración: chat de IA de la wiki
+
+**Pedido.** En la wiki pública, con la sesión del Owner, un chat de IA desplegable a la derecha que funcione como asistente de escritura: leer, sugerir y modificar páginas, solo con el contexto de esa wiki, persistente y compartido entre todas sus páginas.
+
+**Decisión.**
+- El turno corre en Rust con el motor global del chat (`ai_chat::send_with`), igual que el chat del Task Manager publicado. El navegador solo envía el mensaje y la página abierta; no recibe la URL ni la API key del proveedor.
+- Alcance propio `BackendScope::Wiki` y modo `TurnMode::Wiki`. La ruta del turno es `(App, Wiki, EphemeralNoMemory)`: sin memoria del agente ni otras herramientas. La proyección `ToolCatalogProjection::Wiki` ofrece solo las herramientas `wiki_*` más `request_user_clarification` y `request_user_confirmation`; `authorize_tool_call` rechaza cualquier otra en ese alcance, y rechaza `ToolPolicy::Wiki` fuera del alcance Wiki o para quien no es Owner.
+- Un chat por espacio (no por página), guardado por el servidor. El turno no envía historial: el servidor lo lee de disco. La página abierta viaja como contexto del turno.
+- Las escrituras usan la misma semántica que el editor del Owner (`owner::save`): un borrador se escribe en la nota; una página publicada va a su versión pendiente hasta Merge. Las páginas creadas nacen sin publicar. Así la IA no puede publicar nada que el Owner no apruebe con Merge.
+- Un turno a la vez por espacio (`Conflict` si hay otro).
+- El chat de la app (`ai_chat_send`) rechaza `TurnMode::Wiki` con `Forbidden`: solo se usa desde el sitio.
+
+**Contrato HTTP** (solo Owner, desde el mismo equipo, como el resto de `/api/owner/*`):
+- `GET /api/owner/assistant` → `{ messages: StoredChatMessage[], running: boolean }`.
+- `POST /api/owner/assistant/stream` `{ requestId, message, page? }` → respuesta `application/x-ndjson` en chunks, una línea por evento: `{type:"event", name, payload}` (los mismos eventos de chat que recibe la ventana de la app), y al final `{type:"done", outcome}` o `{type:"error", error}`. `message` tiene hasta 20 000 caracteres; `requestId` se valida. Si la conexión se corta antes de terminar, el servidor cancela el turno y espera hasta 30 s a que cierre.
+- `POST /api/owner/assistant/answer` `{ requestId, answer }` y `POST /api/owner/assistant/cancel` `{ requestId }`: responden a una pregunta o confirmación del agente, o lo detienen. El `requestId` tiene que ser el turno en curso de ese espacio (`Conflict` «La consulta ya terminó.» si no).
+- `POST /api/owner/assistant/clear`: borra el chat (`Conflict` mientras hay un turno).
+
+**Herramientas** (`backend-core/src/public_spaces/assistant.rs`, esquemas en `defaults/tool_schemas.json`):
+- Lectura, sin confirmación: `wiki_list_pages` (índice con títulos, rutas, borradores y cambios pendientes), `wiki_read_page` `{path}` (con la versión pendiente si existe), `wiki_search` `{query}`.
+- Escritura, con confirmación (vista previa con hunks y Aplicar/Rechazar/Cancelar): `wiki_edit_page` `{path, edits:[{oldText,newText}]}` (hasta 50 reemplazos exactos; cada `oldText` tiene que aparecer una sola vez, si no el error se le devuelve al modelo), `wiki_write_page` `{path, content}` (reemplaza el cuerpo, conserva el frontmatter), `wiki_create_page` `{folder, title, content?, after?}`.
+- El cuerpo no puede estar vacío, superar 2 MiB ni empezar con `---` (el frontmatter lo maneja Rust).
+- Etiquetas de confirmación «… (chat de la wiki)» en el grupo Biblioteca de `tool_confirmations`.
+
+**Backend.**
+- `backend-core`: `context.rs` (`BackendScope::Wiki`), `chat_turn.rs` (`TurnMode::Wiki`, prompt con el contexto primero, `scope_of("wiki")`), `catalog.rs` (`ToolPolicy::Wiki`, `wiki_tools()`, reglas en `authorize_tool_call`), `prompt_guidance.rs` (guía del asistente de escritura: leer antes de cambiar, conservar los bloques de GitBook, sugerir sin cambiar cuando se pide opinión, pendiente hasta Merge), `tool_routing.rs` (Wiki → área Biblioteca), `public_spaces/site.rs` (`ListedPage`, `listed_pages()`), `public_spaces/assistant.rs` (argumentos, `apply_edits`, vista del índice, bloque de contexto, resúmenes; 6 pruebas).
+- `app/src/public_spaces/assistant.rs` (solo escritorio):
+  - chat en `app_data/public-spaces/chats/<sha256(biblioteca\nespacio)>.json` (`{libraryId, spaceId, messages}`), hasta 200 mensajes, escritura atómica y modo 0600 en unix;
+  - registro de turnos `PublicSpacesState.assistant_turns` (`requestId → espacio`);
+  - `spawn_turn` corre en el hilo `notia-wiki-chat`, arma el contexto (nombre de la wiki, cantidad de páginas, página abierta) y llama a `ai_chat::run_wiki_turn`; al terminar bien guarda el historial con el mensaje y las respuestas (`ChatTurnOutcome::replies`) antes de enviar `done`;
+  - `execute_tool` y `preview` comprueban que el turno sea del Owner, esté registrado y sea de la misma biblioteca, y operan sobre el sitio del Owner.
+- `ai_chat.rs`: `run_wiki_turn`, `answer_wiki_turn`, `cancel_wiki_turn`; workspace fijo `wiki`, sin imágenes.
+- `backend_runtime.rs`: nombres soportados, proyección Wiki, ejecutor y vista previa de las herramientas `wiki_*`, y `dataChanged` cuando corre una herramienta de escritura.
+- `server.rs`: el stream se atiende antes del enrutado común porque necesita escribir en la conexión; las otras tres rutas van en `route`.
+
+**Interfaz.**
+- `src/services/chat/streamedChatChannel.ts`: canal genérico (`createStreamedChatChannel(routes)`) que implementa `ai_chat_send`, `ai_chat_answer` y `ai_chat_cancel` sobre un stream NDJSON. `publishedChatChannel` del Task Manager publicado pasa a ser un envoltorio de este canal, con el mismo comportamiento.
+- `wikiOwnerTransport.ts` enruta los comandos del chat al canal de la wiki (body `{requestId, message, page}`).
+- `WikiAssistantChat.tsx` (carga diferida): las mismas piezas del panel lateral de la app (`ChatPanelHeader`, `ChatThread`, `ChatComposer`, preguntas y confirmaciones del agente con `useAgentTurnPrompts`) con `startChatTurn` en modo `wiki`. Lee el historial al abrir, guarda el editor antes de cada turno y, si el turno cambió datos, la wiki recarga el índice y el editor. «Nuevo chat» llama a `clear`. Sugerencias iniciales propias de escritura y chip «Wiki · título».
+- `PublicSpaceApp.tsx`: botón **IA** en la barra (solo Owner, `aria-expanded`/`aria-controls`), panel `<aside id="ps-wiki-chat">` fijo a la derecha bajo la barra, de `min(420px, 100vw)`; queda montado una vez abierto para no perder el turno al cerrarlo. Desde 1280 px el contenido deja lugar al panel y se oculta el índice de la derecha; hasta 599 px el botón muestra solo el ícono y se oculta la insignia del Owner.
+
+**Plataformas.** El servidor de la wiki existe solo en escritorio; en Android `assistant_tool`/`assistant_preview` devuelven `Unsupported`. El panel es usable con toque y ocupa todo el ancho en teléfonos.
+
+**Validaciones.**
+- `cargo build` y clippy, sin avisos nuevos.
+- `cargo test -p notia-backend-core --lib`: 908 aprobados (incluye `the_wiki_chat_reaches_only_its_pages_and_only_for_the_owner`, la ruta del turno Wiki y las 6 pruebas de `public_spaces::assistant`).
+- `cargo test -p notia-app --lib`: 616 aprobados y 1 falla previa ajena (`telegram_service::endpoint_accepts_standard_bot_token_shape`, depende del rol del dispositivo). Nuevos: `the_tools_reach_only_the_wiki_of_the_running_turn` y `the_chat_of_a_wiki_is_kept_until_a_new_one`.
+- `tsc` y ESLint, sin errores. Vitest de `public-space` y del canal publicado: 33 aprobados (nuevos: `wikiOwnerTransport.test.ts` y la apertura del chat en `PublicSpaceOwner.test.tsx`; el lector no ve el botón). En una corrida más amplia, `ChatWorkspaceView.phone.test.tsx` y `PublishedExplorer.test.tsx` fallan al importar por falta de `localStorage` (previo).
+- Chrome headless sobre el build con un servidor simulado: historial, chip con la página, body del stream, confirmación con el diff y respuesta con `hunkIds`, «Nuevo chat», y teléfono de 390 px con toque (panel a todo el ancho y composer visible), sin errores de consola.
+- Pendiente:
+  - probar con el modelo real y una wiki real;
+  - Windows;
+  - Android no aplica (sin servidor de wiki).
+
+## Estado sincronizado de esta iteración: eliminar páginas y carpetas de la wiki con clic derecho
+
+**Pedido.** Con clic derecho en el índice de la wiki se puede eliminar una página, o una carpeta con sus páginas.
+
+**Decisión.**
+- Solo con la página abierta en **Editar** (`canChangeIndex`, la misma condición que el arrastre). En **Vista previa** el índice no tiene menú propio ni «Eliminar carpeta».
+- El clic derecho no es la única vía, como pide la regla de touch:
+  - el `contextmenu` también llega por pulsación larga en Chromium y por Shift+F10 o la tecla de menú;
+  - hay alternativas visibles: «Eliminar» en la barra para la página abierta, y «Eliminar carpeta» en el **+** de cada carpeta y grupo (su `aria-label` pasa a «Agregar o eliminar en …»).
+- La carpeta se borra con todo lo que tiene (subcarpetas, imágenes, adjuntos), igual que en el explorador. Rust la rechaza en estos casos:
+  - es una carpeta que publica el espacio (`Forbidden`; se quita desde Configuraciones);
+  - está fuera del espacio (`Forbidden`);
+  - tiene alguna nota que no es página de la wiki, sin `#Publico` (`Forbidden`), porque el Owner no la ve desde el sitio y se borraría sin saberlo;
+  - no existe o está vacía (`NotFound`).
+- Rust decide qué página mostrar después (`url`): la primera que queda después de lo borrado en el orden de lectura, o si no la última antes. Antes, al borrar la página abierta, React elegía la anterior; ahora va a la siguiente.
+
+**Contrato.**
+- `POST /api/owner/delete-folder` `{ folder }` → `{ ok, pages, url }`. `pages` son las notas borradas; `url` es `null` si no queda ninguna página.
+- `POST /api/owner/delete` `{ path }` ahora también devuelve `url`.
+
+**Backend.**
+- `backend-core/src/public_spaces/editing.rs`: `is_deletable_folder` (dentro de una carpeta del espacio y distinta de ella) y `page_after_removal`. `is_inside(path, folder)` pasa a ser pública y la usan también `plan_move` y la app.
+- `app/src/public_spaces/owner.rs`, `delete_folder`, en este orden:
+  1. valida la carpeta;
+  2. reindexa y lista los archivos que tiene;
+  3. comprueba que cada `.md` sea página editable con `#Publico`;
+  4. calcula `url`;
+  5. reescribe la cadena sin las páginas de la carpeta (`relink(kept, gone)`), así que la página anterior y la siguiente quedan unidas antes de borrar;
+  6. borra la carpeta con `mutate_entry_at("delete")`, el mismo borrado que el explorador, que respeta los archivos `#System`;
+  7. borra las versiones pendientes de sus páginas y llama a `refresh`.
+- `relink` recibe `gone`: un enlace en un extremo que apunta a una nota borrada se vacía en vez de conservarse.
+- `server.rs` agrega la ruta.
+
+**Interfaz.**
+- `IndexContextMenu.tsx`: menú `role="menu"` fijo donde se pidió y ajustado a la ventana. Toma el foco y se cierra con Escape (devuelve el foco), un toque afuera, scroll o resize.
+- `SpaceSidebar` marca las filas con `data-entry-kind/path/title` (páginas, carpetas y encabezados de grupo) solo cuando hay `onDelete`, y abre el menú desde `onContextMenu` del `nav`. Desde el teclado (`clientX/Y = 0`) lo ubica bajo la fila.
+- `PublicSpaceApp.removeEntry` es un solo flujo para la barra, el **+** y el menú:
+  1. guarda el editor;
+  2. llama a Rust;
+  3. si la página abierta se borró (es esa página o está dentro de la carpeta), navega a `url` o a `/`; si no, recarga la página por si cambiaron sus vecinas.
+- Diálogo de confirmación propio para carpeta: «con todo lo que tiene… No se puede deshacer».
+- Estilos: `.ps-context-menu` reutiliza `.ps-add-menu`; `.ps-menu-danger` usa `--ps-danger`; botones de 44 px con puntero grueso.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib -- public_spaces`: 49 aprobados. Casos nuevos: `only_folders_inside_the_published_ones_are_deleted` y `after_a_removal_the_next_page_left_is_shown`.
+- `cargo test -p notia-app --lib -- public_spaces`: 12 aprobados. El caso nuevo `a_folder_goes_with_all_it_holds_and_the_pages_around_it_are_joined` usa una biblioteca real y comprueba:
+  - los rechazos (carpeta del espacio, fuera del espacio, inexistente, y una carpeta con una nota `#Personal`, que queda intacta);
+  - el borrado con imagen;
+  - la cadena sin enlaces colgando;
+  - el `url` de carpeta y de página.
+- Clippy, sin avisos nuevos.
+- `npx vitest run src/modules/public-space`: 25 aprobados. Tres casos nuevos:
+  - menú de una página (foco, Escape, borrado sin salir de la página abierta, nada en Vista previa);
+  - carpeta por clic derecho en el grupo y por el **+**;
+  - borrar la página abierta lleva al `url` de Rust.
+- `tsc` y ESLint, sin errores.
+- Chrome headless sobre el build a 1280×800:
+  - el clic derecho real en una página y en el encabezado de un grupo abre el menú y el diálogo correspondiente;
+  - en Vista previa no abre nada.
+- Pendiente:
+  - borrar de verdad una carpeta en la wiki real;
+  - Windows con pantalla táctil (pulsación larga).
+
+## Estado sincronizado de esta iteración: bloque spoiler
+
+**Pedido.** El editor Markdown (Milkdown) tiene un bloque spoiler: una sección con otros bloques adentro que se ve borrosa hasta que se la toca. Está borrosa cada vez que se abre la nota o la página.
+
+**Decisión.**
+- Sintaxis `{% spoiler %}…{% endspoiler %}`, con la misma forma que los bloques de GitBook, para reutilizar su lectura, escritura y render en Rust. No es de GitBook: allá se ve como texto. Se descartó `<details class="spoiler">` porque se pliega en lugar de verse borroso.
+- Si está mostrado o no es solo estado visual: la nota no guarda nada. Por eso empieza borroso cada vez que se abre la nota, se recarga la página o se navega a ella, y React no decide nada sobre el contenido.
+
+**Contrato.** Sin comandos nuevos. Formato persistido: el contenido del bloque va entre `{% spoiler %}` y `{% endspoiler %}`, cada etiqueta en su línea. HTML del sitio:
+
+```html
+<div class="ps-spoiler" data-revealed="false">
+  <button type="button" class="ps-spoiler-cover" aria-expanded="false">
+    <span class="ps-spoiler-label">Spoiler · Tocá para mostrar</span>
+  </button>
+  <div class="ps-spoiler-body" inert>…</div>
+</div>
+```
+
+**Implementación.**
+- **Editor.** `gitbookMarkdown.ts` agrega el nodo `gitbookSpoiler` (contenedor y escritura). `gitbookSchema.ts` agrega `gitbook_spoiler` (`block+`). `gitbookMenu.ts` suma «Spoiler» al menú `/`, con el ícono `EyeOff`.
+- **Vista del editor.** `SpoilerView` (`gitbookBlockViews.ts`) tiene:
+  - un encabezado «Spoiler» con **Mostrar** u **Ocultar** (`aria-pressed`);
+  - sobre el contenido, un botón que lo tapa entero, «Tocá para mostrar», de 44 px como mínimo.
+- **Cuándo se muestra en el editor.** El contenido tiene `filter: blur(7px)` mientras `data-revealed="false"`. Un `selectionchange` del documento lo muestra cuando el cursor entra desde afuera, con flechas o al crear el bloque desde el menú, para poder escribir. Se escucha la transición y no la posición del cursor, así que **Ocultar** funciona con el cursor adentro.
+- **Sitio.** `public_spaces/render/mod.rs` agrega `spoiler` a `CONTAINERS` y escribe el HTML de arriba. Con `inert`, ni el teclado ni los lectores de pantalla entran en el contenido mientras está borroso.
+- **Revelar en el sitio.** `articleEnhancer.ts` (`wireSpoilers`) escucha un solo click por artículo. Al tocar la cubierta pone `data-revealed="true"` y `aria-expanded="true"`, quita `inert` y pasa el foco al contenido.
+- **Estilos.** `publicSpace.css` (`.ps-spoiler*`) y `gitbook.css` (`.notia-gb-spoiler*`) usan solo tokens de cada tema y respetan `prefers-reduced-motion`.
+- **Exportación.** `gitbook_blocks/export.rs` exporta el contenido visible, sin las etiquetas.
+- **Otras partes.** La búsqueda del sitio indexa el texto del spoiler como el resto de la página, y sus títulos entran en «En esta página».
+
+**Límites.**
+- No es un secreto. El texto viaja en el HTML y en la búsqueda, y se puede leer en el código fuente de la página.
+- Sin JavaScript queda borroso para siempre.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib -- public_spaces gitbook_blocks`: 63 aprobados. Casos nuevos:
+  - `a_spoiler_starts_hidden_with_its_blocks_inside`;
+  - `shows_a_spoiler_as_its_content`.
+- `npx vitest run src/components/notia/views/markdown/gitbook`: 22 aprobados. Casos nuevos:
+  - lectura y escritura de ida y vuelta con título y lista adentro;
+  - empieza borroso; la cubierta lo muestra y **Ocultar** lo esconde sin cambiar la nota;
+  - al abrir la nota otra vez vuelve borroso, y el cursor al entrar lo muestra;
+  - inserción desde el menú `/`.
+- `npx vitest run src/modules/public-space`: 21 aprobados. Caso nuevo: la cubierta quita el desenfoque, quita `inert` y mueve el foco.
+- `npx vitest run src/components/notia/views/markdown src/engines/markdown`: 138 aprobados y 10 fallas. Las fallas son las de `MarkdownPropertiesPanel.test.tsx` y `MarkdownView.test.tsx`, porque este Node no ofrece `localStorage`; no tienen que ver con este cambio.
+- `npx tsc --noEmit -p tsconfig.app.json` y ESLint de los archivos tocados: sin errores.
+- Chrome headless sobre el build, con un servidor simulado:
+  - en el editor del Owner y en la vista de lectura, a 1280×800 con mouse, empieza en `blur(7px)` y queda sin filtro al hacer click;
+  - a 390×780 con toque, igual;
+  - al volver a abrir la página, otra vez borroso.
+- Pendiente:
+  - probarlo en la app de escritorio sobre una nota real;
+  - probarlo en Windows;
+  - probarlo en un Android real, con teclado virtual y cursor dentro del spoiler.
+
+## Estado sincronizado de esta iteración: mover páginas de la wiki arrastrándolas
+
+**Pedido.** El Owner arrastra las páginas en el índice de la wiki para cambiarlas de lugar, también hacia dentro de una carpeta. Al moverlas, `nextPage` y `previousPage` se ajustan solos.
+
+**Cómo ordena el índice.** `index.rs` arma el orden de lectura con las cadenas `nextPage` de las páginas. Cada cadena arranca en una página a la que nadie apunta, y las cadenas se ordenan por `createdAt`. Después agrupa por carpeta: páginas sueltas primero, un grupo por subcarpeta y, dentro de cada carpeta, las entradas por su posición en ese orden. El pager (anterior/siguiente) usa el orden aplanado del índice (`SpaceIndex.order`), no los enlaces de la nota.
+
+**Decisión.** Al mover, Rust reescribe los enlaces de **todo** el espacio para que formen una sola cadena con el orden que muestra el índice después del movimiento. Solo escribe las notas cuyo enlace difiere. En una wiki que ya era una sola cadena son a lo sumo cinco notas: la movida, sus vecinas de antes y las de después. Se descartó tocar solo a las vecinas: con cadenas cortadas entre grupos (lo común en wikis armadas a mano), una página que queda como cabeza de cadena se ordena por su `createdAt` y puede saltar a otro lugar. Con una sola cadena, el índice después del movimiento es exactamente el que vio el Owner al soltar. En los extremos, un `nextPage`/`previousPage` que apunta a una nota fuera del espacio se conserva, porque el índice ya lo ignoraba.
+
+**Contrato.** `POST /api/owner/move` (sesión del Owner, misma política que el resto de `/api/owner/*`):
+
+```json
+{ "path": "Curso/Tres.md", "placement": "before", "page": "Curso/Uno.md" }
+{ "path": "Curso/Uno.md", "placement": "after", "page": "Curso/Guias/Instalar.md" }
+{ "path": "Curso/Dos.md", "placement": "before", "folder": "Curso/Guias/Avanzado" }
+{ "path": "Curso/Tres.md", "placement": "inside", "folder": "Curso/Guias" }
+```
+
+Responde `{ "path": "Curso/Guias/Tres.md", "url": "/Curso/Guias/Tres" }`. `before`/`after` con `page`: la página va justo antes o después de esa página, en su carpeta. `before` con `folder`: justo antes de la primera página de la carpeta, en la carpeta que la contiene. `inside`: al final de la carpeta.
+
+**Backend.**
+- `backend-core::public_spaces::editing`:
+  - `DropTarget` y `plan_move(order, page, target)` calculan, sobre el orden del índice, la carpeta de destino y el orden nuevo. Soltar una página sobre sí misma, o dentro de la carpeta que solo ella llena, no cambia nada. Una página o una carpeta que no están en el índice dan error.
+  - `chain_links(order)` da el `previousPage`/`nextPage` que necesita cada página.
+- `Site::order()` expone el orden del índice.
+- El índice del Owner (`nav_entries`) suma `path` en cada entrada, la nota que se arrastra.
+- `owner::move_page`:
+  1. Valida la página (`read_page`: en el espacio y con `#Publico`) y la carpeta de destino (`is_creatable_folder`).
+  2. Lee el orden del índice del Owner con borradores, después de olvidar el snapshot.
+  3. Planifica el movimiento.
+  4. Si cambia la carpeta, `relocate` mueve la nota con `plan_entry_move` + `move_entry` (el mismo movimiento que el explorador, con contextos de carpeta y tinta). Rechaza con `Conflict` un nombre ya usado en el destino. Si la carpeta de destino fuerza otro contexto, vuelve a mover la nota y responde `Forbidden`. La versión pendiente se muestra con la ruta nueva, y si su base era la revisión previa al movimiento, se rebasa, así Merge no lo toma como una edición hecha en Notia.
+  5. `relink` reescribe los enlaces con `set_link`, que también actualiza la versión pendiente de cada nota.
+  6. Reindexa y olvida los snapshots.
+- El orden se publica enseguida, igual que «+ Página siguiente» y «Eliminar».
+
+**Interfaz.**
+- Solo en modo edición: `PublicSpaceApp` pasa `IndexEditing.onMovePage` cuando el Owner tiene una página abierta en el editor (`canMovePages = owner && openPath && editing`) y `null` en «Vista previa». `SpaceSidebar` solo dibuja asas y zonas de destino (`data-drop-*`) cuando hay `onMovePage`, así que no hay arrastre ni flechas. «Nueva página» y «Nueva carpeta» del índice siguen en los dos modos. El backend no cambia, porque el Owner puede mover en cualquiera de los dos modos.
+- `useIndexDrag.ts`:
+  - Arrastre con eventos de puntero desde un asa (`.ps-nav-grip`, `touch-action: none`), así funciona con mouse y con el dedo sin desplazar la página.
+  - Arranca después de 4 px. Busca la fila bajo el puntero con `elementFromPoint` y marca la zona con `data-drop` (`before`/`after`/`inside`): mitades en una página, 30 % superior «antes» y el resto «dentro» en una carpeta, solo «dentro» en el encabezado de un grupo.
+  - Hace autoscroll cerca de los bordes del índice, y una etiqueta sigue al puntero. **Esc** cancela.
+  - Con el teclado, las flechas arriba y abajo en el asa piden `before`/`after` de la página vecina.
+  - El hook solo maneja la apariencia del arrastre: manda la intención y Rust decide.
+- `PublicSpaceApp`:
+  - Guarda el editor antes de mover y relee el índice.
+  - Si la página abierta cambió de carpeta, reemplaza la URL (`replaceState`) y abre la dirección nueva. Si no, relee la página, que puede tener otros vecinos.
+  - El resultado o el error se muestra en el aviso.
+- En teléfono (`pointer: coarse`) el asa mide 36 × 44 px. Las carpetas no tienen asa, pero sí un espacio del mismo ancho, para que los títulos queden alineados.
+
+**Límites.**
+- Solo se mueven páginas, no carpetas.
+- Al cambiar de carpeta, los enlaces `[[...]]` de otras notas a la página no se reescriben, igual que al mover desde el explorador de la app.
+- La primera vez que se mueve algo en una wiki cuyas cadenas estaban cortadas entre grupos, se escriben también las notas de los bordes de esos grupos, para unirlas en una sola cadena.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib public_spaces`: 46 aprobados, con 4 casos nuevos de `plan_move`/`chain_links`.
+- `cargo test -p notia-app --lib public_spaces`: 11 aprobados. Caso nuevo `a_dragged_page_takes_its_place_and_the_reading_order_follows`, sobre una biblioteca real:
+  - subir una página en la misma carpeta;
+  - pasarla a un grupo (la nota se mueve);
+  - el lector saltea el borrador;
+  - mover una página con cambios pendientes (la versión pendiente viaja y Merge no pide confirmación);
+  - sacarla del grupo;
+  - rechazos: fuera del espacio, nombre ocupado y pedido mal formado.
+- `cargo clippy -p notia-app --tests`: sin avisos en `public_spaces`.
+- `npx tsc -p tsconfig.app.json --noEmit` y ESLint de `src/modules/public-space`: sin errores.
+- `npx vitest run src/modules/public-space`: 20 aprobados, con dos pruebas nuevas: flechas del asa y arrastre con puntero hacia un grupo que sigue la URL nueva. El lector no tiene asas.
+- Arrastrar solo en modo edición: `npx vitest run src/modules/public-space`, 22 aprobados. El caso nuevo `offers the grips only while editing, not in «Vista previa»` comprueba que en «Vista previa» no hay asas ni zonas de destino, que «Nueva página» sigue y que en «Editar» vuelven las asas. `tsc` y ESLint, sin errores.
+- Chrome headless sobre `dist/` (protocolo DevTools y un servidor que imita `/api/*`):
+  - con mouse a 1280×800: dentro de un grupo, después de una página y antes de una carpeta;
+  - con el dedo a 390×780 (touch emulado) con el índice desplegado: antes de una página, con el asa de 36×44 y sin desplazar la página.
+
+  Los cuatro pedidos llegaron con el cuerpo esperado, y las capturas muestran la línea o el marco de destino.
+- Pendiente: probarlo contra la wiki real con una biblioteca propia, en Windows y en un teléfono o tableta Android de verdad.
+
+## Estado sincronizado de esta iteración: scroll de la vista previa del Owner en la wiki
+
+**Problema.** Con la sesión del Owner, la «Vista previa» de una página de la wiki no se desplazaba. En el build, `src/index.css` (la hoja global de la app: `html, body, #root { height: 100% }` y `body { overflow: hidden }`, porque la app desplaza sus paneles por dentro) queda en un chunk CSS compartido (`performanceBaseline-*.css`) que precarga el chunk de `MainView`. El Owner entra en edición, el editor (`OwnerPageEditor`) carga ese chunk y la hoja queda aplicada al documento. La vista previa depende del scroll del documento, así que quedaba fija. Los lectores no cargan el editor y no tenían el problema.
+
+**Cambio** (solo CSS, `publicSpace.css`): `html:has(.ps-root)`, su `body` y su `#root` declaran `height: auto` y `overflow: visible`. Esos selectores son más específicos que los de `index.css`, así que el sitio conserva el scroll del documento aunque se cargue después la hoja de la app. La edición no cambia: el editor ya tenía su alto fijo y su propio scroll.
+
+**Validaciones.**
+- Chrome headless con las dos hojas compiladas de `dist/`: antes el `body` computaba `overflow: hidden`, con lo que la rueda y el dedo no desplazan la página. Ahora computa `visible` y el documento mide 5160 px a 390×780.
+- `npx vitest run src/modules/public-space`: 18 aprobados.
+- `npm run build -- --minify=false`: correcto.
+- Pendiente: probarlo en la wiki real con la sesión del Owner, en Windows y en un teléfono.
 
 ## Estado sincronizado de esta iteración: alto del editor de la wiki
 
@@ -7030,6 +8088,8 @@ flowchart LR
 
 `meeting::on_completed` lanza `spawn_review` cuando la reunión tiene hablantes y una IA configurada. La sesión desde archivo ahora también recibe `settings` (`meeting_start_file_session`). El repaso corre en su hilo, toma el mismo candado que «Pasar por IA» (`generating`) para que nunca editen la transcripción a la vez, y deja su estado en `MeetingRecord::review` (`stage`: `cleanup`/`names`, `cleaned`, `named`, `error`), que viaja en el snapshot.
 
+(Desde el 2026-12-04 el orden es Nombres y después Orden; ver «el repaso de Meeting nombra primero».)
+
 1. **Orden** (`cleanup_batches`, `apply_cleanup`). Lotes de ~6000 caracteres con `S1 [Hablante 1]: …`. El prompt pide corregir palabras mal oídas por el contexto, quitar muletillas, repeticiones y arranques en falso, y ordenar cada intervención como un párrafo, sin unir ni dividir intervenciones ni cambiar quién habla. Un texto vacío borra el segmento solo si tenía hasta 6 palabras. Una versión con menos de un cuarto del largo o más de un tercio extra se descarta como reescritura, y un hablante sin segmentos desaparece.
 2. **Nombres** (`naming_request`, `parse_speaker_names`, `apply_speaker_names`). Hasta 40.000 caracteres de turnos con `[mm:ss] Hablante N (speaker-N)`. Solo se nombra con evidencia clara: alguien se presenta, le dan la palabra por su nombre y habla a continuación, o le responden por su nombre. Solo cambia a los hablantes que siguen con el nombre «Hablante N» de Notia, así que nunca pisa un nombre puesto por la persona ni uno de Teams, y no repite nombres.
 
@@ -8435,6 +9495,7 @@ El editor lee y escribe los bloques y elementos en línea de GitBook con la sint
 | Columnas (dos como máximo) | `{% columns %}{% column width="…" %}…{% endcolumn %}{% endcolumns %}` | `gitbook_columns` > `gitbook_column` |
 | Novedades | `{% updates format="full" %}{% update date="AAAA-MM-DD" tags="a,b" %}…{% endupdate %}{% endupdates %}` | `gitbook_updates` > `gitbook_update` |
 | Desplegable | `<details [open]><summary>…</summary>…</details>` | `gitbook_details` |
+| Spoiler (propio de Notia, no existe en GitBook) | `{% spoiler %}…{% endspoiler %}` | `gitbook_spoiler` |
 | Código con título | `{% code title="…" overflow="wrap" lineNumbers="true" %}` + bloque de código + `{% endcode %}` | `gitbook_code` > `code_block` |
 | Prompt | `{% prompt description="…" icon="…" openInAIProviders="…" defaultExpanded="…" %}…{% endprompt %}` | `gitbook_prompt` |
 | Contenido condicional | `{% if expresión %}…{% endif %}` | `gitbook_condition` |
@@ -8456,7 +9517,7 @@ El editor lee y escribe los bloques y elementos en línea de GitBook con la sint
 2. `transformGitbookMarkdown` agrupa en el árbol mdast los párrafos que son etiquetas conocidas (se compara el texto fuente por `position`, no el texto parseado) en nodos `gitbookHint`, `gitbookTabs`, etc., en la raíz, citas, ítems de lista y notas al pie. Una etiqueta sin cierre, un cierre suelto y las etiquetas desconocidas (`{% openapi %}`) quedan como texto. Pestañas, pasos, columnas y novedades sueltos reciben su contenedor. Los elementos en línea se arman emparejando nodos HTML (`<a class="button">`…`</a>`, `<i class="fa-…">`…`</i>`, `<code class="expression">`…`</code>`) y los `<img data-size="line">`.
 3. `gitbookMarkdownHandlers` escribe los nodos con la sintaxis de GitBook mediante `toMarkdownExtensions`. Una tabla de tarjetas sin cambios se escribe tal como se leyó (`source`/`sourceCards`); editada, se escribe la tabla canónica de GitBook. El resumen de `<details>` se guarda como texto plano.
 
-**Nodos y vistas (`src/components/notia/views/markdown/gitbook/`).** `gitbookSchema.ts` define los 23 nodos a partir de una tabla de especificaciones (atributos por defecto, contenido, átomo o en línea); `toDOM`/`parseDOM` guardan los atributos en `data-attrs` para copiar y pegar dentro del editor. `gitbookBlockViews.ts` tiene las vistas con contenido editable (aviso con selector de estilo, pestañas con barra táctil —la activa se renombra en su campo, «+» agrega y «×» quita—, pasos numerados, columnas en grilla que se apilan en pantallas angostas, novedades con fecha y etiquetas, marco de código con título y conmutadores de números de línea y ajuste, prompt con «Copiar», condición con su estado y desplegable con «Abierto al leer»). Las partes (pestaña, paso, columna, novedad) tienen su propia vista para que `data-active` no se lea como edición, y no muestran handle de bloque (`GITBOOK_PART_NODE_NAMES` en el `filterNodes` de `MarkdownView`). `gitbookAtomViews.ts` tiene los átomos, que se editan con campos propios (se confirman al perder el foco, con Enter o se revierten con Escape) y los elementos en línea, que abren un panel al tocarlos. `gitbookMenu.ts` suma al menú `/` los grupos «Bloques GitBook» y «En la línea», y `insertGitbookInline` también se usa desde el botón «+» de la barra de formato para insertar a mitad de línea (el texto seleccionado pasa a ser el texto del botón o la expresión). `gitbookAnnotations.ts` muestra el texto de la nota de una anotación al posar el puntero o al tocar la referencia. `gitbookDrawingEditor.ts` es el tablero de dibujo (lápiz, dedo o mouse, siete colores de la paleta, tres grosores, deshacer y borrar): guarda un SVG en una dirección `data:` dentro de la nota, con `data-notia-drawing="1"` para volver a editarlo; los dibujos de GitBook con ruta se muestran pero no se editan. Los íconos de Font Awesome se dibujan con el ícono Lucide más cercano (`gitbookIcons.ts`) o un círculo. Estilos en `gitbook.css`, solo con tokens del tema; controles de 30 px, 44 px con puntero grueso. Las URL embebidas no se incrustan en un iframe (la CSP no permite `frame-src` externos): se muestran como tarjeta con miniatura de YouTube cuando corresponde y un botón para abrir en el navegador.
+**Nodos y vistas (`src/components/notia/views/markdown/gitbook/`).** `gitbookSchema.ts` define los 24 nodos a partir de una tabla de especificaciones (atributos por defecto, contenido, átomo o en línea); `toDOM`/`parseDOM` guardan los atributos en `data-attrs` para copiar y pegar dentro del editor. `gitbookBlockViews.ts` tiene las vistas con contenido editable (aviso con selector de estilo, pestañas con barra táctil —la activa se renombra en su campo, «+» agrega y «×» quita—, pasos numerados, columnas en grilla que se apilan en pantallas angostas, novedades con fecha y etiquetas, marco de código con título y conmutadores de números de línea y ajuste, prompt con «Copiar», condición con su estado, desplegable con «Abierto al leer» y spoiler borroso hasta «Mostrar» o un toque). Las partes (pestaña, paso, columna, novedad) tienen su propia vista para que `data-active` no se lea como edición, y no muestran handle de bloque (`GITBOOK_PART_NODE_NAMES` en el `filterNodes` de `MarkdownView`). `gitbookAtomViews.ts` tiene los átomos, que se editan con campos propios (se confirman al perder el foco, con Enter o se revierten con Escape) y los elementos en línea, que abren un panel al tocarlos. `gitbookMenu.ts` suma al menú `/` los grupos «Bloques GitBook» y «En la línea», y `insertGitbookInline` también se usa desde el botón «+» de la barra de formato para insertar a mitad de línea (el texto seleccionado pasa a ser el texto del botón o la expresión). `gitbookAnnotations.ts` muestra el texto de la nota de una anotación al posar el puntero o al tocar la referencia. `gitbookDrawingEditor.ts` es el tablero de dibujo (lápiz, dedo o mouse, siete colores de la paleta, tres grosores, deshacer y borrar): guarda un SVG en una dirección `data:` dentro de la nota, con `data-notia-drawing="1"` para volver a editarlo; los dibujos de GitBook con ruta se muestran pero no se editan. Los íconos de Font Awesome se dibujan con el ícono Lucide más cercano (`gitbookIcons.ts`) o un círculo. Estilos en `gitbook.css`, solo con tokens del tema; controles de 30 px, 44 px con puntero grueso. Las URL embebidas no se incrustan en un iframe (la CSP no permite `frame-src` externos): se muestran como tarjeta con miniatura de YouTube cuando corresponde y un botón para abrir en el navegador.
 
 **Resolución en Rust.** El frontend no evalúa expresiones ni resuelve rutas: `GitbookResolver` junta en lotes (120 ms) lo que piden las vistas y llama a `markdown_blocks_resolve` (`app/src/gitbook_blocks.rs`, reglas en `backend-core/src/gitbook_blocks/`). Contrato:
 
@@ -8472,7 +9533,7 @@ El editor lee y escribe los bloques y elementos en línea de GitBook con la sint
 - Contenido reutilizable: solo notas `.md`; se devuelve el cuerpo sin propiedades, hasta 20.000 caracteres, y el editor lo muestra de solo lectura con el renderizador de Markdown del chat.
 - Cada lista se deduplica y se limita a 200 elementos; la nota puede medir hasta 16 MB (`MAX_EXPORT_INPUT_BYTES`). Las lecturas usan `TauriFilesystemDocumentAdapter`, igual en escritorio y en SAF de Android.
 
-**Exportación.** `export_library_document` pasa la nota por `gitbook_blocks::expand_for_export` antes de `render_markdown_export`: los avisos pasan a citas con su etiqueta en negrita; pestañas, pasos («Paso n»), novedades (fecha y etiquetas), código con título y prompts reciben un título en negrita; las columnas y los enlaces a página quedan en secuencia; `{% if %}` se evalúa (lo que no se cumple o depende del lector se omite); `{% include %}` inserta la nota reutilizable con hasta 3 niveles, sin ciclos y hasta 50 inserciones; las expresiones se reemplazan por su valor; los botones pasan a enlaces; los íconos se omiten; las tarjetas pasan a una lista; los dibujos e imágenes en línea quedan como «[Dibujo: …]» / «[Imagen: …]»; las URL embebidas y los archivos quedan como enlace o nombre. El código cercado no se toca y las notas sin bloques GitBook no cambian.
+**Exportación.** `export_library_document` pasa la nota por `gitbook_blocks::expand_for_export` antes de `render_markdown_export`: los avisos pasan a citas con su etiqueta en negrita; pestañas, pasos («Paso n»), novedades (fecha y etiquetas), código con título y prompts reciben un título en negrita; las columnas y los enlaces a página quedan en secuencia; `{% if %}` se evalúa (lo que no se cumple o depende del lector se omite); `{% include %}` inserta la nota reutilizable con hasta 3 niveles, sin ciclos y hasta 50 inserciones; las expresiones se reemplazan por su valor; los botones pasan a enlaces; los íconos se omiten; las tarjetas pasan a una lista; los dibujos e imágenes en línea quedan como «[Dibujo: …]» / «[Imagen: …]»; las URL embebidas y los archivos quedan como enlace o nombre; el spoiler se exporta con su contenido visible. El código cercado no se toca y las notas sin bloques GitBook no cambian.
 
 **Propiedades anidadas.** `frontmatterEngine` conserva ahora los mapas anidados (`vars:`, `layout:`) como líneas indentadas en `FrontmatterEntry.nested` y los vuelve a escribir igual; antes, guardar la nota los borraba. El panel de propiedades los muestra de solo lectura (`clave: valor · …`). Las ediciones de propiedades en Rust (`SetFrontmatter`) ya reemplazaban solo la línea de la clave.
 
@@ -10974,7 +12035,7 @@ Sigue el canvas `SaludDashboard.jsx` que pasó el usuario (un componente React c
 2. **El pedido guarda todo y ofrece por ronda.** `AgentRequest.tool_areas` lleva las áreas elegidas y `tools` pasa a llevar todas las herramientas que el actor puede usar.
    - El pool tiene un tope de `MAX_TOOL_POOL` = 512; sin `tool_areas` el tope sigue siendo `max_tools`.
    - En cada ronda, el bucle (`agent::run_agent_inner`) ofrece `turn_tools`: las comunes, las de las áreas actuales que entren en `max_tools - 1` y `change_tool_areas`.
-3. **Cambio de área (`change_tool_areas`).** La descripción de la herramienta lista las áreas autorizadas con su descripción y dice cuáles tiene el turno ahora. El argumento `areas` es el conjunto que necesita, incluidas las actuales que siga usando.
+3. **Cambio de área (`change_tool_areas`).** La descripción de la herramienta lista las áreas autorizadas con su descripción y dice cuáles tiene el turno ahora. El argumento `areas` es el conjunto que necesita, incluidas las actuales que siga usando. (Desde el 2026-12-04 la descripción ya no lista qué contiene cada área: el agente dice en `need` lo que necesita y el router elige; ver «el router se vuelve a llamar cuando falta una herramienta».)
    - La resuelve el propio bucle, no el executor. Cambia las áreas, rearma las herramientas y devuelve al modelo las áreas y los nombres de las herramientas nuevas. La ronda siguiente sigue con ellas en el mismo turno.
    - Un área inexistente o no autorizada vuelve como error con las válidas, y las áreas quedan como estaban.
    - Hay un tope de `MAX_AREA_SWITCHES` = 6 cambios por turno.
@@ -11441,7 +12502,7 @@ El área de routing `gimnasio` (`ToolArea::Gym`) agrupa 16 herramientas.
 | Tipo | Herramientas |
 |---|---|
 | Lectura | `get_gym_summary`, `get_gym_routine`, `search_gym_exercises`, `get_gym_exercise`, `list_gym_equipment`, `list_gym_workouts` |
-| Escritura, con confirmación | `save_gym_routine`, `delete_gym_routine`, `set_gym_equipment`, `control_gym_session`, `log_gym_workout`, `delete_gym_workout`, `save_gym_exercise`, `delete_gym_exercise`, `save_gym_equipment`, `delete_gym_equipment` |
+| Escritura, con confirmación | `save_gym_routine`, `delete_gym_routine`, `set_gym_equipment`, `control_gym_session`, `log_gym_workout`, `delete_gym_workout`, `update_gym_workout`, `save_gym_exercise`, `delete_gym_exercise`, `save_gym_equipment`, `delete_gym_equipment` |
 
 - **Política y alcance**: `GymRead`/`GymWrite`, autorizadas en los scopes Library y Finance como Salud, para cualquier usuario y siempre sobre sus propios datos. El tablero de tareas no las recibe.
 - **Núcleo** (`backend-core/src/gym/tools.rs`):
@@ -12011,6 +13072,8 @@ El canvas «ColdPass — Gestor de contraseñas» (https://claude.ai/artifact/Lg
 
 **Qué es.** `chrome-ext/coldpass/` es una extensión Manifest V3 sin paso de build: `manifest.json`, `background.js` (service worker), `content.js`, `popup.html`/`popup.js`/`popup.css` e `icons/`. Habla solo con el servidor del **modo Host** de Notia en esta computadora. Las reglas (qué credenciales van en qué página, cuándo ofrecer guardar, la generación y el guardado) están en Rust; la extensión dibuja y manda intención.
 
+> Reemplazado el 2026-12-05: sin login, sin token ni `BrowserVaults`, desde la red local y con la clave del Owner que tiene la sesión iniciada en Notia. Ver «Estado sincronizado de esta iteración: extensiones de Chrome sin inicio de sesión en la red local».
+
 **Rutas** (`app/src/server/api/browser.rs`, submódulo de `api.rs`; solo con `ServerKind::Host`, todas `POST`):
 - `/api/browser/login` `{ username, password }`: `app_auth::host_sign_in` (Owner, con cooldown) y luego abre el vault de la biblioteca servida → `{ token, library }`. Límite de 10 por minuto por dirección.
 - `/api/browser/logout`, `/api/browser/status`.
@@ -12058,6 +13121,8 @@ Cada pedido exige `Origin: chrome-extension://…`, que una página web no puede
 ## Meeting: hablantes de Microsoft Teams con la extensión NotIA (2026-10-05)
 
 **Qué es.** `chrome-ext/notia/` es una segunda extensión Manifest V3, sin build. En una llamada de Teams para la web informa quién habla a la grabación de Meeting en curso. La de ColdPass pasó a `chrome-ext/coldpass/`.
+
+> Reemplazado el 2026-12-05: sin login ni `ExtensionSessions`, desde la red local y con `sentAt` para el reloj de otra computadora. Ver «Estado sincronizado de esta iteración: extensiones de Chrome sin inicio de sesión en la red local».
 
 **Rutas** (`app/src/server/api/meeting_call.rs`; solo con `ServerKind::Host`, todas `POST`, también en HTTP plano desde loopback como las de ColdPass):
 - `/api/meeting-call/login` `{ username, password }`: `host_sign_in` del Owner → `{ token, library }`.
@@ -12523,7 +13588,7 @@ Regla de `CLAUDE.md`: el tablero publicado es igual al Task Manager en funciones
   - Cada línea del NDJSON es `{type: 'event', name, payload}`, y el cierre es `{type: 'done', outcome}` o `{type: 'error', error}`.
 - **Respuestas.** `POST /ai/answer {requestId, answer}` y `POST /ai/cancel {requestId}` (`serve_publication_ai_control`). Solo los acepta el usuario de la sesión que inició el turno, y mientras el turno corre (`published_turn_user`). Si la página se va o el stream se cancela, el turno se cancela.
 - **Validación.** `requestId` de 1 a 64 caracteres `[A-Za-z0-9_-]`, mensaje de hasta 50.000 caracteres y hasta 100 mensajes previos, solo `user` y `assistant` (`published_chat_messages`).
-- **Página.** `publishedChatChannel` implementa `ai_chat_send`, `ai_chat_answer` y `ai_chat_cancel`, y esos tres eventos, en el transporte publicado. Así `PublishedTaskManagerChat` usa el mismo `startChatTurn` que la app y las mismas piezas del panel lateral:
+- **Página.** `publishedChatChannel` (hoy un envoltorio de `streamedChatChannel`, compartido con el chat de la wiki) implementa `ai_chat_send`, `ai_chat_answer` y `ai_chat_cancel`, y esos tres eventos, en el transporte publicado. Así `PublishedTaskManagerChat` usa el mismo `startChatTurn` que la app y las mismas piezas del panel lateral:
   - `ChatPanelHeader`, sin agentes y con `showHistory={false}`;
   - `ChatPanelWelcome` con `DEFAULT_CHAT_STARTERS`, que ahora vive en `chatStarters.ts`;
   - `ChatThread`, con preguntas, confirmaciones y planes;
@@ -12601,7 +13666,7 @@ Pedido en una lista de mejoras sobre el tablero; como el tablero publicado usa e
 
 **Corrección.**
 
-- `ai_settings::task_options(caracteres, imágenes, contexto_máximo)` arma `{"num_ctx"}`. Estima 3 caracteres por token, 1536 tokens por imagen y reserva `TASK_OUTPUT_TOKENS` (4096) de contexto para la respuesta; la respuesta en sí no tiene tope. Elige el menor escalón de 16.384, 32.768, 65.536 o 131.072 que alcance (pocos tamaños para que el modelo local no se recargue en cada pedido); un pedido mayor que todos los escalones pide lo que necesita. El único techo es el contexto máximo del modelo: `ai_tasks::model_context` lo consulta a Ollama (`/api/show`, clave `*.context_length` de `model_info`; en Android la agrega `inspectModel` del puente como `contextLength`) y lo cachea 10 minutos por modelo. Sin dato (modelo de nube, endpoint caído, valor menor a 2048) no hay techo. Los modelos de nube ignoran ambos valores; se comprobó que aceptan el campo.
+- `ai_settings::task_options(caracteres, imágenes, contexto_máximo)` arma `{"num_ctx"}`. Estima 3 caracteres por token, 1536 tokens por imagen y reserva `TASK_OUTPUT_TOKENS` (4096) de contexto para la respuesta; la respuesta en sí no tiene tope. Elige el menor escalón de 16.384, 32.768, 49.152, 65.536 o 131.072 que alcance (pocos tamaños para que el modelo local no se recargue en cada pedido); un pedido mayor que todos los escalones pide lo que necesita. El único techo es el contexto máximo del modelo: `ai_tasks::model_context` lo consulta a Ollama (`/api/show`, clave `*.context_length` de `model_info`; en Android la agrega `inspectModel` del puente como `contextLength`) y lo cachea 10 minutos por modelo. Sin dato (modelo de nube, endpoint caído, valor menor a 2048) no hay techo. Los modelos de nube ignoran ambos valores; se comprobó que aceptan el campo.
 - `OllamaTransport::chat` y `stream_chat` reciben `options`, y `Value::Null` no manda nada. En escritorio van en `OllamaChatRequest` y en Android en el payload del puente. `AiBridgePlugin.kt` los agrega al cuerpo en `toolChat` y `rawChatStreaming`. El agente del chat sigue sin `options`.
 - `meeting::json_object_expecting(respuesta, claves)` recorre todos los objetos parseables de la respuesta: gana el más largo que tenga alguna de las claves esperadas y, sin ninguna, el más largo. Saltea las llaves que caen dentro de un objeto ya encontrado y tolera el texto, las llaves sueltas y el bloque de código alrededor. Las notas esperan `objective…tasks`, el resumen `summary/keyPoints/tasks`, la limpieza `segments` y los nombres `speakers`; así un objeto de ejemplo del razonamiento no tapa la respuesta real.
 
@@ -14616,3 +15681,347 @@ Las operaciones apagadas en Configuración → IA → Confirmaciones no pregunta
     - Se corre con `NOTIA_WORKFLOW_PROBE_DATA` (la carpeta de datos con `image-models/`), `NOTIA_WORKFLOW_PROBE_OLLAMA`, `NOTIA_WORKFLOW_PROBE_MODEL` y, si hace falta, `NOTIA_WORKFLOW_PROBE_KEY`:
       `cargo test -p notia-app the_real_models_describe_and_draw -- --ignored --nocapture`.
   - prueba manual con un modelo real: «armá un workflow que…» desde el chat, una acción programada con workflow, una Tarea IA que lo use y la edición desde la tablet.
+
+## Telegram: turnos que terminaban sin respuesta y mejoras de `improve.md` (2026-12-09)
+
+### El turno de Telegram que respondía «_summary: {}»
+
+Caso real: «Anotame 75 lucas de Mercadopago en limpieza facial». El modelo (OpenCode Go) usó dos herramientas y después terminó las rondas vacío o con una llamada escrita como texto y cortada (`_summary: {}`). Telegram mostró ese fragmento como respuesta y el gasto no quedó registrado.
+
+- **Llamadas escritas como texto** (`backend-core/src/tool_call_recovery.rs`):
+  - `recover_bare_call` recupera una respuesta que es solo `nombre {json}` o `functions.nombre:0 {json}` de una herramienta ofrecida.
+  - En `agent.rs`, esa respuesta se convierte en `ProviderToolCall` (`recovered-{ronda}`) y el contenido se vacía.
+  - `is_call_fragment` vacía la respuesta que es solo un fragmento de llamada, así nunca llega como texto a la persona.
+  - `clean_answer_text` quita también las etiquetas sueltas de llamadas (`stray_call_tag`): `</tool_calls:6124c78e>`, `<tool_call>`, `</function>`, `<parameter=x>` y tokens como `<|tool_call_end|>`. Caso real del mismo pedido: «75 mil desde Mercadopago por limpieza facial» se respondió con `</tool_calls:6124c78e>`. Una respuesta que queda vacía cuenta como vacía y el agente repite la ronda; el HTML común (`<b>`, `<code>`) no se toca.
+- **Último intento sin herramientas** (`agent.rs`, `last_try_answers`):
+  - Si el turno ya usó herramientas y agotó `max_empty_responses`, la ronda siguiente va sin herramientas (`answer_only`), con la corrección «Respondé ahora con lo que ya hiciste y lo que falta».
+- **Resumen de un turno mudo** (`work_summary`):
+  - Lista cada acción con la etiqueta de `telegram_bot::tool_label`: «listo», «listo, cambió datos» o «no se hizo: «motivo»». Muestra hasta 8 líneas y después «Y N acciones más».
+  - Abre con «No llegué a redactar la respuesta, pero esto es lo que pasó con el pedido» y cierra con «Preguntame «¿cómo quedó?» si querés que lo revise».
+- **Stream cortado** (`call_provider_with_retry`): un error reintentable después de recibir parte de la respuesta repite la llamada sin stream.
+- **Telegram HTML** (`formatting.rs`): un `_` dentro de una palabra (`get_summary`) no abre ni cierra cursiva.
+
+### Mejoras de `improve.md`
+
+Se quitaron del archivo de gaia las entradas resueltas, de 300 a 198 en la primera tanda y a 172 en la segunda. Quedan las que dependen de sistemas externos (netmon, mails de Rappi, DiDi y Galicia, Teams, ServiceNow, scripts de Yggdrasil), las que necesitan un diseño propio (efemérides, OCR de PDF, editar entrenamientos guardados) y las que no se pudieron reproducir.
+
+- **Rutina** (`app/src/routine_tools.rs`):
+  - `get_routine_dashboard` siempre trae `deletedTasks` (hasta 20). `includeDeleted` queda obsoleto.
+  - Cada tarea trae `today`: `done`, `pending` u `off`.
+- **Task Manager**:
+  - Una búsqueda vacía trae `note` (`task_manager_tool_input::empty_search_note`) con lo que la dejó afuera: tickets archivados, el filtro de prioridad (y que «Atrasado» se marca a mano), o el prefijo que sí aparece como palabra.
+  - Una página cortada (`hasMore`) trae `note` con cuántos tickets quedan y el `offset` para seguir.
+- **Finanzas** (`app/src/finance_agent_inputs.rs`, `backend_runtime.rs`):
+  - `list_finance_movements` filtra por `query` (descripción y texto original, sin acentos), `accountId` (origen o destino), `categoryId`, `transactionType`, `status`, `minAmount` y `maxAmount` (en valor absoluto). Devuelve `matched`.
+  - `list_finance_records` lee `installment_plans`, `installments` (con `planId` y `month`), `purchases`, `salaries`, `credit_card_statements`, `price_history`, `merchants` (con `query`) y `artifacts`. Una entidad desconocida devuelve el error con la lista de entidades válidas.
+  - Al dividir un gasto, las partes después de la primera llevan `sourceReference` `{ref}#parte-{n}`, así no se toman como duplicados.
+- **Editor semántico** (`backend_runtime.rs`):
+  - `markdown_operation` acepta una operación o un payload enviado como texto JSON.
+  - Una tanda con `path` en cualquier edición va por el camino multi-documento, y sus errores dicen «Edición i de n».
+  - El error de parseo incluye el motivo de serde y la forma esperada.
+- **Imágenes**:
+  - `last_user_images` busca la foto en los mensajes seguidos de la persona, aunque la foto llegue en un mensaje y el pedido en otro.
+  - `draw` (`app/src/image_generation.rs`) corre sd-cli una segunda vez, en otra carpeta de trabajo, cuando la primera falla porque no encontró el driver Vulkan.
+- **Salud**:
+  - Un día sin comidas devuelve `kcal`, `remainingKcal` y `macrosG` en `null`, y `waterTodayMl` en `null` si no se cargó agua. `missingMeans` aclara que `null` es «sin cargar» y no cero.
+  - `save_body_measurement` dice si reemplaza la medición del día (queda una por día) y con qué peso estaba.
+- **Gimnasio** (`backend-core/src/gym/tools.rs`):
+  - Las rutinas se encuentran por una parte única del nombre, y los ejercicios por un prefijo único del id.
+  - Borrar una rutina o un ejercicio exige el nombre exacto, el id o un alias.
+  - `get_gym_summary` agrega `weekPlan` (lunes a domingo: `hecho`, `libre`, `faltó` o `pendiente`), y `today` agrega `plannedDetail`.
+- **Acciones IA** (`ai_actions/prompts.rs`, `app/src/ai_actions.rs`):
+  - Cada corrida recibe `sentToday`: lo que mandaron hoy las demás acciones, hasta 12 líneas «HH:MM «acción»: texto», leídas de `ai_action_runs` con éxito.
+  - La guía ya no sugiere negritas ni listas, y pide respetar el largo, el tono y el formato que fija el prompt de la acción.
+- **Búsqueda**:
+  - `text_search::fold` normaliza con NFKC (dependencia `unicode-normalization`): las letras decorativas («𝖆𝖑𝖙 𝖗𝖊𝖋𝖚𝖌𝖊») se buscan como texto común.
+  - `search_web` acepta porcentajes («46%»). Solo bloquea un `%` seguido de dos dígitos hexadecimales, es decir, texto codificado de una URL.
+- **Otras respuestas de herramientas**:
+  - `append_agent_file` devuelve `{changed, saved, chars}`.
+  - `add_agent_thought` explica el largo y pide un resumen.
+  - `list_agenda` avisa que las acciones programadas están en `list_ai_actions`.
+  - Gmail dice cuándo la cuenta necesita reconectarse. Un cambio sobre más de 500 mensajes trae `more: true` y pide repetir la llamada.
+  - `get_ai_task` explica que las tareas se guardan una semana.
+- **Terminal** (`prompt_guidance.rs`): la guía de red depende del sistema. En Linux usa `sh` con `ip`, `ss`, `resolvectl`, `ip neigh` y `tracepath`, y advierte que no hay PowerShell.
+- **Prueba de Telegram**: `endpoint_at` separa la validación del token del flag de dispositivo cliente. Así la prueba no depende de que otra (`device_role::runs_services`) cambie el flag en paralelo.
+
+### Segunda tanda de `improve.md` (2026-12-09)
+
+Quedan 172 entradas, casi todas de sistemas externos o con un diseño propio pendiente.
+
+- **Salud y recetas**:
+  - `update_meal` encuentra la comida por las palabras de su nombre y su categoría («fideos del almuerzo», `by_words`).
+  - Con `description` y sin valores, devuelve `ToolAction::Reestimate`: la app vuelve a estimar con `estimate` y guarda sobre la misma comida.
+  - `update_recipe` agrega `mealsWithRecipe` (`health::tools::meals_with_recipe`, comidas de los últimos 30 días con esa receta) y una nota para ajustarlas.
+  - La revisión de una receta nueva solo la une a una existente si tiene los mismos componentes (`recipes/review.rs`).
+- **Confirmaciones**: `ConfirmationDecision.expired` (serde default). Telegram lo marca cuando el tiempo vence sin respuesta, y `declined_message` distingue «la persona canceló» de «venció sin respuesta».
+- **Acciones IA** (`scheduler.rs`): una ocurrencia recurrente se salta con «Ya había corrido hace unos minutos» (`SKIP_JUST_RAN`) si la acción terminó bien hace menos de `JUST_RAN_MS` (10 minutos).
+- **Gimnasio**:
+  - Herramienta nueva `update_gym_workout` (`GymMutation::UpdateWorkout`). Recalcula el entrenamiento con `logged_workout`, conserva el id y conserva `ended_ms` si no cambia la fecha.
+  - Una rutina que suma ejercicios con peso agrega «Referencias de peso de los ejercicios nuevos»: en qué otra rutina están y qué se levantó la última vez.
+- **Task Manager**: `get_task_board_summary` acepta `titlePrefix` y devuelve `titlePrefix {prefix, total, byState, tickets}`, contando también los finalizados (hasta 200).
+- **Telegram**: `bot::document_prompt(n)` dice cuántos archivos llegaron sin texto y que varias fotos de lo mismo son un solo registro.
+- **Terminal**: un comando cortado por `timeoutSeconds` trae `note`: no falló, lo cortó Notia, y se puede repetir una vez con más tiempo.
+- **Documento activo**:
+  - Si la ruta de la pestaña no es una ruta de la biblioteca, `read_active_markdown_document` busca el documento por título y elige el único cuyo archivo se llama igual (`library_tools::only_named`).
+  - No toca las URI SAF.
+- **Gmail**: `find_attachment` acepta el número del adjunto (desde 1) y, si el correo tiene un solo adjunto, lee ese aunque el nombre no coincida.
+- **Finanzas**: la nota de un catálogo vacío dice que `create_finance_purchase` crea los productos y comercios nuevos.
+
+### Validaciones
+
+- **Hechas**:
+  - `cargo test -p notia-backend-core --lib`: 921 pruebas, todas pasan.
+  - `cargo test -p notia-app --lib`: 621 pruebas, todas pasan.
+  - `cargo clippy` de los dos crates: no hay avisos nuevos en el código cambiado.
+  - `cargo check -p notia-app --lib --target aarch64-linux-android`, con el NDK 30.0.16248370.
+- **Pendientes**:
+  - Repetir el pedido del gasto por Telegram con OpenCode Go.
+  - Generar una imagen después de que la PC salga de suspensión, para ver el segundo intento de Vulkan.
+
+## Recuperación del turno del agente (2026-12-09)
+
+Un turno que iba a terminar mal vuelve a trabajar antes de responder o fallar (`agent.rs`, `AgentRuntimeOptions::max_recovery_attempts`, 1 por defecto). Vale para todos los canales que corren `run_agent_inner`: chat de la app, Telegram, Tareas IA, Acciones IA, workflows y el tablero publicado. Cada recuperación agrega una corrección interna (`RecoveryReason`) que dice qué salió mal y le devuelve las herramientas.
+
+| Motivo | Antes | Ahora |
+|---|---|---|
+| El proveedor falla después de `max_provider_retries` (error reintentable) | El turno terminaba con el error | Pausa de `RECOVERY_PAUSE` (5 s) y otro intento de la ronda sin stream; si vuelve a fallar, el error |
+| Sin respuesta después de los reintentos de vacío | Resumen de acciones (`work_summary`) o «La IA no devolvió contenido…» | `RecoveryReason::NoAnswer`: reinicia `empty_responses` y `stalled_rounds` y da una ronda con herramientas; después, lo de antes |
+| Anunció un paso y agotó `max_pending_action_corrections` | «El modelo anunció una acción pero no logró ejecutarla.» | `RecoveryReason::AnnouncedStep`: una ronda más para llamar la herramienta |
+| La respuesta de Finanzas sigue informando algo no hecho (bloqueante) | Error de conflicto | La misma corrección de `finance_answer` una vez más |
+| Respuesta final con herramientas que fallaron y quedaron sin resolver | Se entregaba la respuesta | `RecoveryReason::FailedTools`: la corrección nombra hasta 3 fallas (`herramienta: «motivo»`) y pide corregir la llamada, buscar lo que falte u otro camino, o explicar por qué no se puede |
+
+- `unresolved_failures` toma los resultados fallidos de este turno que ninguna llamada posterior a la misma herramienta resolvió. No cuenta los cancelados, los `Forbidden` ni las llamadas que la persona rechazó proponiendo otra cosa (`declined_calls`): su falla es su respuesta.
+- Una respuesta interrumpida por la recuperación no se muestra; queda en los mensajes del modelo, que la reescribe.
+- El juez de continuación (`continuation.rs`) también pide seguir cuando la respuesta dice que espera datos o que no pudo, sin haberlo intentado, y el pedido ya traía lo necesario («Quedo a la espera de esos datos» ante «75 mil desde Mercadopago por limpieza facial»).
+- Pruebas: `a_failed_tool_the_answer_left_unresolved_goes_back_to_work`, `a_turn_recovers_once_and_then_its_answer_stands`, `an_empty_turn_goes_back_to_work_before_failing`, `unresolved_failures_skip_fixed_declined_and_refused_calls`. Dos pruebas previas fijan `max_recovery_attempts: 0` porque prueban la respuesta que sigue a una falla. La recuperación ante un error del proveedor no tiene prueba automática (espera pausas reales).
+- Validado: 926 pruebas del núcleo y 621 de la app. Pendiente: probarlo en Telegram con el modelo real.
+
+## Bloque IDE: ejemplos de código en varios archivos (2026-12-09)
+
+**Pedido.** Un elemento que simule un IDE con Monaco: árbol de carpetas y archivos, al tocar un archivo se ve su código y cada archivo tiene su lenguaje a elegir (C, Java, PHP…). Es para mostrar en la wiki ejemplos de código de varios archivos. Por la regla de `CLAUDE.md`, está en los editores `.md` de Notia (también el del Owner de la wiki, que usa el mismo `MarkdownView`) y en las páginas públicas.
+
+**Decisión.**
+- Sintaxis propia de Notia con la forma de GitBook: `{% ide title="…" %}` con un `{% code title="ruta" %}` por archivo, cada uno con un solo bloque cercado, y `{% endide %}`. La ruta es el `title` del marco de código (las carpetas salen de ella) y el lenguaje es el del fence. GitBook muestra cada archivo como código con título. No hay carpetas vacías: una carpeta existe si tiene un archivo.
+- Un IDE que tiene algo más que marcos de código con un bloque no es válido: el editor deja las etiquetas como texto y el sitio muestra lo que hay adentro. Dentro de un IDE, los atributos `lineNumbers` y `overflow` de cada marco no se guardan.
+- Árbol: carpetas primero y después archivos, cada uno por nombre sin distinguir mayúsculas (y, si empatan, con ellas). Los segmentos vacíos y las `\` se ignoran; un archivo sin ruta se llama «Sin nombre». Se abre primero el primer archivo de la nota. Qué archivo está abierto y qué carpetas están cerradas es estado visual: no cambia la nota.
+- Monaco es el mismo en los dos lados (`src/engines/markdown/monacoIde.ts`): se carga la primera vez que hace falta, solo con los lenguajes del selector (contribuciones `basic-languages`) y con su worker propio (`editor.worker.js?worker`), servido desde el mismo origen. JSON se colorea como JavaScript porque su tokenizador viene con el servicio de lenguaje. El tema sale de la paleta: el bloque declara `--ide-*` con tokens planos (no `color-mix`) y `applyIdeTheme` los lee del estilo computado, en los tres temas de la app y en los dos del sitio.
+
+**Contrato.** Sin comandos nuevos. Formato persistido:
+
+````markdown
+{% ide title="Hola en Java" %}
+{% code title="src/Main.java" %}
+```java
+class Main {}
+```
+{% endcode %}
+{% code title="README.md" %}
+```markdown
+# Hola
+```
+{% endcode %}
+{% endide %}
+````
+
+HTML del sitio (`render/ide.rs`): `div.ps-ide[role=group]`, encabezado `.ps-ide-head` si hay título, `nav.ps-ide-files > ul.ps-ide-tree[role=tree]` con `button.ps-ide-folder[data-folder][aria-expanded]` y `button.ps-ide-file[data-file][aria-current]`, y en `.ps-ide-main` un `.ps-ide-panel[data-file][data-language]` por archivo (los que no están abiertos, `hidden`) con su barra (`.ps-ide-path`, `.ps-ide-language`, `button.ps-ide-copy`) y el bloque de código del sitio.
+
+**Implementación.**
+- **Archivos y árbol** (`src/engines/markdown/codeIde.ts`): `IdeFile`, `IDE_LANGUAGES` (id del fence, etiqueta e id de Monaco), `ideLanguage` (con alias: `c++`, `cs`, `py`, `sh`…), `ideTree`, `freeIdePath`, `parseIdeFiles` y `writeIde`. `writeIde` usa un fence más largo que cualquier tira de comillas invertidas del código.
+- **Formato del editor.** `gitbookMarkdown.ts` agrega `gitbookIde`: lee los `gitbookCode` hijos y guarda los archivos como JSON; lo escribe `writeIde`. `gitbookSchema.ts` agrega el átomo `gitbook_ide` con `title` y `files`.
+- **Vista del editor** (`gitbookIdeView.ts`, `IdeView`):
+  - árbol con botones por carpeta (abre y cierra) y archivo;
+  - barra del archivo con ruta (se confirma al salir o con Enter), lenguaje (`select`; un lenguaje que no está en la lista queda con su nombre), «Copiar» y quitar (no aparece con un solo archivo);
+  - «Archivo» agrega uno junto al abierto, con su lenguaje y extensión y un nombre libre;
+  - Monaco editable con un modelo por archivo. Cada cambio vuelve al atributo `files` después de 250 ms sin escribir y al salir del editor, así el guardado, deshacer y el Markdown lo ven. Un cambio de afuera (deshacer) recrea los modelos;
+  - `stopEvent` deja los eventos del bloque a sus controles y a Monaco, y el tema sigue la clase de `.notia-app-shell`;
+  - si Monaco no carga, un `textarea` edita el código.
+- **Menú.** «IDE (varios archivos)» en el menú `/`, con el ícono `notia-ide` (`FileCode`). Empieza con `src/Main.java`, `src/Saludo.java` y `README.md`.
+- **Sitio.** `render/ide.rs`: `write_ide` valida los hijos, arma el árbol (`tree`, mismas reglas que `ideTree`), nombra el lenguaje como el selector (`language_label`) y escribe cada archivo con `code::plain_code_block`, que nunca lo convierte en diagrama ni fórmula. `markdown::fenced_code` devuelve el lenguaje y el código de cada fence. `mod.rs` suma `ide` a `CONTAINERS`.
+- **Script del sitio** (`ideEnhancer.ts`, llamado por `enhanceArticle`):
+  - `wireIdes` cambia de archivo, abre y cierra carpetas, mueve el foco con ↑ ↓ y copia el archivo abierto;
+  - `drawIdes` monta Monaco de solo lectura (`readOnly` y `domReadOnly`, así no abre el teclado del teléfono), oculta los bloques del servidor con `[data-monaco]`, vuelve a pintar el tema al cambiar claro u oscuro y libera los editores de bloques que dejaron la página.
+- **Estilos.** `gitbook.css` (`.notia-gb-ide*`) y `publicSpace.css` (`.ps-ide*`): por debajo de 560 px de ancho del bloque (consulta de contenedor), el árbol pasa arriba del código. Con puntero grueso, filas de 44 px.
+- **Empaquetado.** `vite.config.ts` saca el ayudante de precarga de Vite (`vite/preload-helper`) a su propio chunk `vite-preload`. Monaco lo usa para sus lenguajes diferidos, y dentro de `vendor-monaco` hacía que la app y el sitio cargaran Monaco entero (3,8 MB) al arrancar. Ahora `vendor-monaco` solo se pide cuando hay un IDE en pantalla.
+- **Exportación.** `gitbook_blocks/export.rs`: el título del IDE en negrita y cada archivo como código con su ruta.
+- **IA.** `prompt_guidance.rs` le explica al chat de la wiki la forma de `{% ide %}`.
+- **CSP.** Ninguna cambia: el sitio (`script-src 'self'`) y la app (`worker-src 'self' blob:`, `style-src 'unsafe-inline'`) ya permiten el worker del mismo origen y los estilos que inyecta Monaco.
+
+**Límites.**
+- Monaco no tiene soporte oficial para teclados táctiles: en Android, editar un IDE puede tener detalles con el teclado virtual. Leerlo y desplazarlo funciona con el dedo; la wiki es de solo lectura.
+- `vendor-monaco` pesa 3,8 MB (985 kB con gzip) y se descarga la primera vez que aparece un IDE.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 932 aprobados. Casos nuevos:
+  - `an_ide_shows_the_tree_and_one_file_at_a_time`;
+  - `an_ide_with_more_than_files_shows_what_it_holds`;
+  - `the_tree_puts_folders_first_and_sorts_by_name`, `paths_drop_empty_segments_and_backslashes` y `languages_are_named_like_the_selector`;
+  - `an_ide_shows_its_title_and_each_file_with_its_path`.
+- `npx vitest run src/engines/markdown/codeIde.test.ts src/modules/public-space src/components/notia/views/markdown/gitbook`: 63 aprobados. Casos nuevos: árbol, lenguajes, escritura, ruta libre, lectura del atributo, lectura y escritura de ida y vuelta en el editor, IDE inválido como texto, y en el sitio cambio de archivo, carpetas y «Copiar».
+- `tsc -p tsconfig.app.json`, ESLint de los archivos tocados y clippy de `notia-backend-core`: sin errores ni avisos nuevos.
+- `vite build` a una carpeta temporal: `editor.worker` y `vendor-monaco` salen aparte, y ni `main` ni `public-space` importan `vendor-monaco`.
+- La suite completa de Vitest tiene 7 archivos que no cargan y 10 pruebas que fallan por el `localStorage` global de Node 26, que tapa el de happy-dom (`themeStorage.ts`). No tienen relación con este cambio.
+- Pendiente: probar Monaco en la app (Windows, Linux y Android) y en la wiki publicada desde un navegador, incluido el tema Cyberpunk y la edición con el teclado virtual de Android.
+
+### Variantes del IDE: el mismo proyecto en otros lenguajes (2026-12-09)
+
+**Pedido.** Que el mismo bloque muestre proyectos parecidos con código distinto (Java → .NET → C), como el multicode muestra el mismo código en varios lenguajes.
+
+**Decisión.**
+- Un IDE contiene archivos directamente (una variante sin nombre, como hasta ahora) o solo variantes `{% variant title="Java" %}…{% endvariant %}`, cada una con sus marcos `{% code title="ruta" %}`. Mezclar variantes y archivos sueltos no es válido: el editor deja las etiquetas como texto y el sitio muestra lo que hay adentro.
+- Una variante fuera de un IDE no es un bloque. El editor vuelve a mostrar sus etiquetas como texto y sus archivos como código con título; el sitio muestra lo que hay adentro.
+- Una sola variante con nombre se guarda con su etiqueta, para conservar el nombre. Una variante sin nombre se muestra como «Variante N».
+- Qué variante está abierta es estado visual, como el lenguaje abierto de un multicode: al abrir la nota o la página se ve la primera.
+
+**Contrato.** Sin comandos nuevos. Formato persistido:
+
+````markdown
+{% ide title="Hola" %}
+{% variant title="Java" %}
+{% code title="src/Main.java" %}
+```java
+class Main {}
+```
+{% endcode %}
+{% endvariant %}
+{% variant title=".NET" %}
+{% code title="Program.cs" %}
+```csharp
+Console.WriteLine("Hola");
+```
+{% endcode %}
+{% endvariant %}
+{% endide %}
+````
+
+HTML del sitio: con variantes, después del encabezado va el marcado de pestañas del sitio (`div.ps-tabs.ps-ide-variants` con `aria-label="Variantes"`), y cada `ps-tab-panel` lleva un `.ps-ide-body` con su árbol y sus archivos. Sin variantes, el `.ps-ide-body` va directo, como antes.
+
+**Implementación.**
+- `codeIde.ts`: `IdeProject` (`name`, `files`), `parseIdeProjects`, `ideProjectLabel` y `writeIde(title, projects)`.
+- `gitbookMarkdown.ts`: `variant` es un contenedor que construye un nodo intermedio `gitbookIdeVariant`, sin esquema y con su texto original en `notiaSource`. Solo `ide` lo consume; en cualquier otro lugar `unwrapVariants` lo devuelve a su texto.
+- `gitbookSchema.ts`: el átomo `gitbook_ide` guarda `projects` en vez de `files`. No es formato persistido: la nota sigue en Markdown.
+- `IdeView`:
+  - barra de variantes con pestañas (`role="tab"`, ← →), el nombre de la abierta, **+** (copia de la abierta; si la primera no tenía nombre, toma «Variante 1») y **×** (no aparece con una sola);
+  - un juego de modelos de Monaco por variante, y archivo abierto que vuelve al primero al cambiar de variante.
+- El menú `/` empieza con dos variantes: Java (`src/Main.java`, `src/Saludo.java`) y C# (`Program.cs`, `Saludo.cs`).
+- `render/ide.rs`: `projects_of`, `project_label` y `write_body` por variante. `mod.rs` suma `variant` a `CONTAINERS`.
+- `ideEnhancer.ts`: el árbol, los archivos, «Copiar» y Monaco trabajan por `.ps-ide-body`, así que cada variante tiene su propio editor. Las pestañas de variantes las cambia `wireTabs`, y un Monaco de una pestaña oculta toma su tamaño al mostrarse (`automaticLayout`).
+- Exportación: el nombre de cada variante en negrita antes de sus archivos. Guía de la IA de la wiki: explica `{% variant %}`.
+- Estilos: `.notia-gb-ide__variant*` en `gitbook.css` y `.ps-ide-variants` en `publicSpace.css`.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 934 aprobados. Casos nuevos: `an_ide_with_variants_has_a_tab_and_a_tree_per_variant` y `an_ide_mixing_variants_and_files_shows_what_it_holds`; la prueba de exportación ahora incluye una variante.
+- Vitest de `codeIde`, `public-space` y `gitbook`: 68 aprobados. Casos nuevos:
+  - escritura de variantes;
+  - nombre por número;
+  - lectura del atributo;
+  - ida y vuelta con variantes en el editor;
+  - variante suelta o IDE mezclado como texto;
+  - archivo abierto propio de cada variante en el sitio.
+- `tsc`, ESLint de los archivos tocados y clippy: sin errores ni avisos nuevos.
+- Pendiente: probarlo en la app y en la wiki publicada, junto con lo pendiente del bloque IDE.
+
+
+## Guía de componentes de las notas para la IA (2026-12-09)
+
+El asistente recibe en el system prompt un resumen de los componentes que puede escribir en una nota `.md` o en una página de la wiki (editor Milkdown y sitio público), para usarlos cuando sirven al contenido en lugar de escribir solo texto plano.
+
+- **Fuente.** `backend-core/src/defaults/markdown_components_guide.md`, incluido con `include_str!` como `prompt_guidance::MARKDOWN_COMPONENTS_GUIDE` y exportado desde `lib.rs`. Cubre:
+  - texto y estructura: títulos, listas, tareas, tablas, enlaces, `[[wikilinks]]`, imágenes, notas al pie, subrayado, color de texto y resaltado con los colores admitidos, alineación;
+  - bloques de código, fórmulas, Mermaid y XGraph;
+  - bloques de GitBook con su sintaxis exacta: hint, tabs, details, spoiler, stepper, columns, updates, código con título, multicode, IDE (con la lista de lenguajes y `{% variant title="…" %}`), prompt, if, embed, file, content-ref, include y cards;
+  - elementos en línea: botón, ícono, expresión (`page.vars`, `space.vars`) e imagen del tamaño del texto;
+  - los dibujos hechos a mano no se generan.
+- **Cuándo se agrega.** `general()` en `prompt_guidance.rs` suma la guía y la de XGraph cuando el catálogo proyectado del turno tiene alguna herramienta que escribe Markdown (`MARKDOWN_WRITING_TOOLS`): `create_library_note`, `replace_library_document`, `preview_markdown_edit`, `apply_markdown_edit`, `apply_multi_document_markdown_edit`, `wiki_edit_page`, `wiki_write_page` y `wiki_create_page`. Llega así a la biblioteca (chat principal y Telegram), al documento abierto y al chat de la wiki; un turno que solo lee no la recibe. Como `AuthoritativePromptProvider` recompone el prompt por ronda, aparece también cuando `change_tool_areas` suma esas herramientas a mitad del turno.
+- **Wiki.** La guía del chat de la wiki pide conservar los bloques existentes y usar los componentes que mejor sirvan al contenido al sugerir o escribir una página.
+- No cambia DTOs, comandos, herramientas ni permisos; solo el texto del prompt.
+
+### Validación
+
+- `cargo test --offline -p notia-backend-core`: 935 pruebas, incluida `a_turn_that_writes_notes_or_pages_gets_the_components_guide` (biblioteca, documento y wiki reciben la guía con la sintaxis del IDE y sus variantes y la de XGraph; un turno de solo lectura no).
+- clippy del núcleo: sin avisos nuevos en los archivos tocados.
+- Pendiente: comprobar con un modelo real que elige bien los componentes al escribir notas y páginas.
+
+## Multiple choice y examen (2026-12-09)
+
+**Pedido.** Un elemento «multiple choice»: una pregunta con varias respuestas que, al elegir, puede mostrar o no si la elección está bien. Y un elemento «examen» que contiene varios multiple choice y está configurado para mostrar, al enviar, si las respuestas son correctas. Por la regla de `CLAUDE.md`, en los editores `.md` de Notia (también el del Owner de la wiki, que usa el mismo `MarkdownView`) y en las páginas públicas.
+
+**Sintaxis (propia de Notia, como `{% spoiler %}` o `{% ide %}`).**
+
+```markdown
+{% exam title="Repaso" reveal="false" %}
+Texto opcional.
+
+{% choice %}
+¿Qué imprime `1 + 1`?
+
+- [ ] 11
+- [x] 2
+{% endchoice %}
+{% endexam %}
+```
+
+- `{% choice %}`: la pregunta (Markdown de uno o más bloques) y, al final, una lista de tareas con las opciones; `[x]` marca las correctas. Con más de una correcta la pregunta es de varias respuestas (casillas y «Comprobar»). `feedback="false"` no corrige al elegir. Sin lista de tareas al final, la pregunta queda sin opciones y el bloque se conserva.
+- `{% exam %}`: `title` y `reveal` (por defecto `true`: al enviar marca cada respuesta y las correctas que faltaron; `false`: solo el puntaje). Contiene cualquier bloque; corrige sus preguntas propias (no las de un examen anidado). Dentro de un examen las preguntas no corrigen al elegir.
+- GitBook muestra las etiquetas como texto y las opciones como lista de tareas.
+
+**Editor (`src/`).**
+
+- `engines/markdown/quiz.ts`: `ChoiceOption`, `parseChoiceOptions`, `isMultipleChoice`, `gradeChoice` (correcta solo con exactamente las correctas elegidas; `unanswered` sin ninguna) y `writeChoice` (una opción por línea, sin las vacías; si la pregunta termina en una lista con `-`, las opciones usan `*` para no unirse a ella).
+- `engines/markdown/gitbookMarkdown.ts`: nodos `gitbookChoice` y `gitbookExam`; `choiceNode` toma la última lista si todos sus ítems son tareas y lee pregunta y opciones del texto fuente (`sourceOf`), así el Markdown de la pregunta (código, fórmulas) vuelve igual. `buildContainer` recibe ahora el texto fuente.
+- `gitbookSchema.ts`: `atom('choice', { question, options, feedback })` y `block('exam', { title, reveal })` con contenido `block+`.
+- `gitbookQuizViews.ts`: `ChoiceView` muestra la pregunta para responder (pregunta y opciones con `env.renderMarkdown`, radios o casillas reales con un `name` propio, «Comprobar» y línea de resultado) y, con «Editar», el formulario: pregunta, una fila por opción (casilla «correcta», texto, quitar), «Opción» e interruptor de corrección. Las filas se reconstruyen solo cuando cambia la cantidad de opciones, así escribir no pierde el foco. `ExamView` (contenedor) tiene título, interruptor «Al enviar, mostrar las correctas», el contenido y el pie con «Enviar», «Reintentar» y el puntaje.
+- `gitbookMenu.ts`: «Multiple choice» (pregunta vacía con dos opciones, la primera correcta, abierta en «Editar») y «Examen» (con dos preguntas). Íconos `notia-choice` y `notia-exam`.
+- `engines/markdown/quizControls.ts`: cómo se responde, igual en el editor y en la wiki. Trabaja con atributos `data-quiz-*` (`choice`, `option` con `data-correct`, `row`, `check`, `result`, `exam`, `submit`, `retry`, `score`) y marca las filas con `data-result` (`correct`, `wrong`, `missed`); cada lado aplica sus propios estilos. `wireQuizzes(root)` delega `change` y `click` una vez por raíz (un `WeakSet`, sin tocar atributos de la raíz de ProseMirror); el editor lo llama sobre `view.dom`. `nameQuizOptions` agrupa los radios de cada pregunta en la wiki.
+
+**Wiki pública (Rust, `backend-core`).**
+
+- `public_spaces/render/quiz.rs`: `split_choice` (la última serie de ítems de tarea con la misma viñeta, con líneas en blanco y continuaciones con sangría; otra viñeta empieza otra lista, como en CommonMark), `write_choice` y `write_exam`. Una pregunta con bloques GitBook adentro se muestra tal cual. `PageContext.in_exam` indica que la pregunta está dentro de un examen.
+- Las respuestas correctas (`data-correct`) se escriben en la página solo cuando hacen falta: pregunta con corrección o dentro de un examen. Una pregunta sin corrección fuera de un examen no las lleva.
+- `render/mod.rs`: `choice` y `exam` en `CONTAINERS`. `articleEnhancer.ts` llama `wireQuizzes` y `nameQuizOptions`; estilos `.ps-choice*` y `.ps-exam*` en `publicSpace.css` (`--ps-success`, `--ps-danger`, `--ps-accent`).
+- `gitbook_blocks/export.rs`: en PDF y Word salen el título del examen en negrita y la pregunta con su lista de tareas (las correctas marcadas).
+
+**Diferencia de plataforma.** La corrección corre en el navegador (editor y página publicada), sin ir al servidor: es una autoevaluación que no guarda respuestas ni resultados. Por eso, cuando la página necesita corregir, las respuestas correctas están en su HTML; no sirve para un examen cuyas respuestas deban quedar ocultas. Si eso hiciera falta, la corrección tendría que pasar a un endpoint de Rust.
+
+**Tarjetas y nota (ajuste del mismo día).**
+
+- El examen es una tarjeta y cada pregunta otra dentro de él, en una superficie más elevada y numerada con un contador CSS («Pregunta N»: `::before` en la wiki, `::after` del rótulo en el editor). Una pregunta suelta también es una tarjeta.
+- `quiz.ts` suma `scoreChoice`: la parte respondida bien, de 0 a 1; cada correcta elegida suma `1/correctas` y cada incorrecta elegida resta lo mismo, con piso en 0. Una pregunta de una sola respuesta vale 1 o 0. `gradeChoice` sigue decidiendo «Correcto»/«Incorrecto» (exactamente las correctas).
+- `[data-quiz-ring]`: el círculo de progreso. Está en el pie de las preguntas de varias respuestas y en el del examen; `quizControls.ts` lo muestra con `--quiz-score` (0–100), el texto «N%», `aria-label` «Nota: N de 100» y `data-level` (`high` ≥ 70, `mid` ≥ 40, `low`), y lo oculta al cambiar la respuesta o al «Reintentar». El círculo es un `conic-gradient` con un `radial-gradient` del color de la tarjeta encima (`--quiz-fill` en el editor, `--quiz-card` en la wiki); `@property --quiz-score` anima el llenado. La nota del examen es el promedio de `scoreChoice` de sus preguntas; con `reveal` también aparece el círculo de cada pregunta de varias respuestas.
+- Botones: «Enviar» es la acción principal, relleno con el color de acento (`--color-accent-text`/`--ps-accent`) y el texto del fondo; «Comprobar» y «Reintentar» van con borde y toman el acento al pasar el puntero. 44 px de alto en la wiki.
+- La wiki en desarrollo sirve los archivos de `dist/` desde el disco (`public_spaces/server.rs::asset`), que se regeneran al iniciar `npm run dev:tauri` o con `npm run build`. Con un `dist/` anterior, la página muestra el HTML nuevo de Rust sin los estilos ni el script nuevos.
+
+**Ejercicios (ajuste del mismo día).**
+
+- `{% exercise title="…" %}` … `{% endexercise %}` agrupa, dentro de un examen, un título, el enunciado (los bloques que van primero) y sus preguntas. Varios ejercicios forman un solo examen con una sola nota; la corrección no cambia porque `quizControls.ts` busca las preguntas de un examen por `closest('[data-quiz-exam]')`, a través de los ejercicios.
+- Editor: nodo `gitbookExercise` / `gitbook_exercise` (`block`, `title`), `ExerciseView` (título editable y contenido), botón «Ejercicio» en el encabezado del examen (`ExamView.addExercise`, al final del examen) y «Ejercicio (de examen)» en el menú `/`; `buildExercise` (en `gitbookMenu.ts`) lo crea con un párrafo para el enunciado y una pregunta.
+- Wiki: `quiz::write_exercise` escribe `<section class="ps-exercise">` con `.ps-exercise-title` y `.ps-exercise-body`. Exportación: el título en negrita.
+- Las preguntas se numeran de nuevo en cada ejercicio (`counter-reset` en el contenido del ejercicio). El ejercicio lleva el borde izquierdo con el color de acento.
+- Fuera de un examen el bloque se muestra igual, como una sección con título.
+
+**IA.** `markdown_components_guide.md` describe `{% choice %}`, `{% exam %}` y `{% exercise %}`; la guía del chat de la wiki los nombra entre los bloques que hay que conservar.
+
+**Accesibilidad y touch.** Opciones de 44 px de alto con el `label` entero tocable, `radiogroup`/`group`, resultado y puntaje en `role="status"` con `aria-live`, foco visible en la opción, botones de 44 px en la wiki y de `--notia-gb-control` en el editor.
+
+### Validación
+
+- `cargo test --offline -p notia-backend-core`: 941 pruebas (con `an_exercise_has_its_title_its_statement_and_its_questions`), entre ellas `a_question_has_its_options_and_its_answers_only_when_it_grades`, `an_exam_grades_its_questions_when_it_is_sent`, `quiz::tests` (opciones de la última lista, viñetas distintas, ítems de tarea dentro de la pregunta) y la exportación.
+- Vitest de las áreas tocadas: 120 pruebas (`quiz.test.ts` con `scoreChoice`, `quizControls.test.ts` con el círculo de la pregunta y el del examen: corrección inmediata, sin corrección, «Comprobar», examen con y sin `reveal`, «Reintentar» y grupos de radios; `gitbookSchema.test.ts`: lectura y escritura de pregunta, examen y pregunta sin opciones; `gitbookViews.test.ts`: responder y editar en el editor, enviar un examen).
+- `tsc`, ESLint de los archivos tocados y clippy: sin errores ni avisos nuevos.
+- Pendiente: probarlo en la app (Windows, Linux, Android con toque y teclado virtual, temas oscuro, claro y Cyberpunk) y en la wiki publicada.
+
+## Tablas de la wiki que se salían de la página (2026-12-09)
+
+**Problema.** En la wiki, con la sesión del Owner, una tabla de texto largo se salía de la página con barra de desplazamiento: las celdas sin código quedaban en una sola línea. La hoja global de la app (`src/styles/notia.css`, regla `th, td { … white-space: nowrap }`) se carga con el editor del Owner (`OwnerPageEditor`, el mismo caso que el scroll de la «Vista previa») y alcanzaba a `.ps-article-body`, que no fijaba `white-space`. Las celdas con `code` sí cortaban porque `td code` tiene `pre-wrap`. Se reprodujo en Chrome headless con el CSS compilado: tabla de 1077 px en un artículo de 768.
+
+**Solución.**
+
+- `publicSpace.css`: `.ps-article-body th, td` fija `white-space: normal`, `overflow-wrap: break-word` y `hyphens: auto`; los enlaces y el código de una celda usan `overflow-wrap: anywhere` (una dirección o un identificador sin espacios corta antes de ensanchar la tabla, sin partir palabras comunes). En teléfonos (< 600 px) las celdas tienen 8 px de relleno y letra de 14 px.
+- `editorElements.css`: el editor de notas ya cortaba el texto; suma `hyphens` y el mismo corte para enlaces y código en celdas.
+- La regla global de la app no se tocó, porque la usan otras vistas; la wiki se defiende en su hoja.
+- Una tabla cuyas palabras no entran ni así (muchas columnas en un teléfono) sigue desplazándose de costado dentro de `.ps-table`, sin romper la página.
+
+### Validación
+
+- Chrome headless con el CSS compilado y la regla de la app cargada: a 1400 px la tabla mide 768 px, igual que el artículo, con las palabras enteras y un enlace y un identificador largos cortados; a 390 px también entra sin barra.
+- `npm run build`: compila; `dist/` regenerado.
+- Pendiente: verlo en la wiki con la sesión del Owner y en Android.

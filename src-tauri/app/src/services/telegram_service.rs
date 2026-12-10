@@ -186,6 +186,11 @@ pub struct IncomingTelegramUpdate {
 }
 
 fn endpoint(token: &str, method: &str) -> Result<String, String> {
+    endpoint_at(api_base()?, token, method)
+}
+
+/// The URL of `method` for `token` on the API at `base`.
+fn endpoint_at(base: &str, token: &str, method: &str) -> Result<String, String> {
     let token = token.trim();
     if token.is_empty()
         || token.len() > 256
@@ -195,7 +200,7 @@ fn endpoint(token: &str, method: &str) -> Result<String, String> {
     {
         return Err("El token de Telegram tiene un formato invalido.".to_string());
     }
-    Ok(format!("{}/bot{token}/{method}", api_base()?))
+    Ok(format!("{base}/bot{token}/{method}"))
 }
 
 fn identity(user: TelegramUser) -> TelegramIdentity {
@@ -743,14 +748,14 @@ mod tests {
 
     #[test]
     fn endpoint_rejects_tokens_with_url_characters() {
-        assert!(endpoint("https://example.com", "getMe").is_err());
-        assert!(endpoint("123:abc/def", "getMe").is_err());
+        assert!(super::endpoint_at(super::TELEGRAM_API_BASE, "https://example.com", "getMe").is_err());
+        assert!(super::endpoint_at(super::TELEGRAM_API_BASE, "123:abc/def", "getMe").is_err());
     }
 
     #[test]
     fn endpoint_accepts_standard_bot_token_shape() {
         assert_eq!(
-            endpoint("123456:ABC_def-9", "getMe").unwrap(),
+            super::endpoint_at(super::TELEGRAM_API_BASE, "123456:ABC_def-9", "getMe").unwrap(),
             "https://api.telegram.org/bot123456:ABC_def-9/getMe"
         );
     }

@@ -317,7 +317,9 @@ fn route(command: &str) -> Option<Route> {
         "ai_chat_interject" => ai_chat_interject,
         "ai_check_health" => ai_check_health,
         "ai_list_models" => ai_list_models,
+        "ai_opencode_usage" => ai_opencode_usage,
         "ai_resolve_model" => ai_resolve_model,
+        "web_search_check" => web_search_check,
         "ai_confirmation_operations" => ai_confirmation_operations,
         "ai_recognize_inkmath" => ai_recognize_inkmath,
         "chat_agents_catalog" => chat_agents_catalog,
@@ -632,7 +634,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "ai_chat_interject",
     "ai_check_health",
     "ai_list_models",
+    "ai_opencode_usage",
     "ai_resolve_model",
+    "web_search_check",
     "ai_confirmation_operations",
     "ai_recognize_inkmath",
     "chat_agents_catalog",
@@ -2120,6 +2124,18 @@ fn ai_check_health(app: &AppHandle, _window_label: &str, command: &str, args: &V
     let arg0 = app.clone();
     let arg1 = arg(command, args, "payload")?;
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::ai_check_health(arg0, arg1).await) })))
+}
+
+fn ai_opencode_usage(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::ai_opencode_usage(arg0, arg1).await) })))
+}
+
+fn web_search_check(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::web_search_check(arg0, arg1).await) })))
 }
 
 fn ai_list_models(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {

@@ -125,7 +125,6 @@ fn default_publication_client_limit() -> usize {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PublishedAiPreferences {
-    ollama_url: String,
     #[serde(default)]
     api_key: String,
     selected_model: String,
@@ -4521,7 +4520,6 @@ mod tests {
             task_root_at_vault: false,
             port: 52471,
             ai_preferences: PublishedAiPreferences {
-                ollama_url: "https://ollama.example".to_string(),
                 api_key: String::new(),
                 selected_model: "qwen3".to_string(),
                 thinking_enabled: true,

@@ -30,6 +30,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
   const [messages, setMessages] = useState<StoredChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [streamingMessage, setStreamingMessage] = useState('')
+  const [streamingThinking, setStreamingThinking] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -47,7 +48,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
   useEffect(() => {
     const thread = threadRef.current
     if (thread) thread.scrollTop = thread.scrollHeight
-  }, [messages, streamingMessage, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
+  }, [messages, streamingMessage, streamingThinking, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
 
   const submitQuestion = async () => {
     const question = draft.trim()
@@ -90,6 +91,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
     setMessages((current) => [...current, userMessage])
     setDraft('')
     setStreamingMessage('')
+    setStreamingThinking('')
     setError(null)
     setIsSubmitting(true)
 
@@ -102,6 +104,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
         previousMessages,
         signal: controller.signal,
         onMessageDelta: (delta) => setStreamingMessage((current) => current + delta),
+        onThinkingDelta: (delta) => setStreamingThinking((current) => current + delta),
         prompts: prompts.handlers,
       })
       setMessages((current) => [...current, { role: 'assistant', content: answer }])
@@ -113,6 +116,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null
       setStreamingMessage('')
+      setStreamingThinking('')
       setIsSubmitting(false)
     }
   }
@@ -163,7 +167,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
                 aiAvailabilityMessage={null}
                 selectedChatFilePath={null}
                 showHistoryPanel={false}
-                streamingThinking=""
+                streamingThinking={streamingThinking}
                 streamingAssistantMessage={streamingMessage}
                 {...prompts.threadProps}
                 threadRef={threadRef}

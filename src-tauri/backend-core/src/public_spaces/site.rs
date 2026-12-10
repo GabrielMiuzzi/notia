@@ -37,6 +37,15 @@ struct Page {
     draft: bool,
 }
 
+/// A page of the site as [`Site::listed_pages`] lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedPage<'a> {
+    pub path: &'a str,
+    pub title: &'a str,
+    pub source: &'a str,
+    pub draft: bool,
+}
+
 pub struct Site {
     name: String,
     audience: Audience,
@@ -90,6 +99,7 @@ fn nav_entries(entries: &[NavEntry], audience: Audience) -> Vec<Value> {
             if audience == Audience::Owner {
                 value["draft"] = json!(entry.draft);
                 value["folder"] = json!(entry.folder);
+                value["path"] = json!(entry.path);
             }
             value
         })
@@ -162,6 +172,32 @@ impl Site {
 
     pub fn page_count(&self) -> usize {
         self.index.order.len()
+    }
+
+    /// Every page in the order the index shows them.
+    pub fn order(&self) -> &[String] {
+        &self.index.order
+    }
+
+    /// Every page in the order the index shows them, with what the wiki's
+    /// assistant reads of it.
+    pub fn listed_pages(&self) -> Vec<ListedPage<'_>> {
+        self.index
+            .order
+            .iter()
+            .filter_map(|path| self.pages.get(&path.to_lowercase()))
+            .map(|page| ListedPage { path: &page.path, title: &page.title, source: &page.source, draft: page.draft })
+            .collect()
+    }
+
+    /// The space's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The space's folders: where pages are created.
+    pub fn roots(&self) -> &[String] {
+        &self.roots
     }
 
     /// `/api/space`: the name, the index and the first page; for the Owner,

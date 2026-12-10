@@ -6,6 +6,7 @@ import { checkAiHealth } from '../../../../services/ai/aiRuntime'
 import {
   interjectChatTurn,
   startChatTurn,
+  subscribeChatMessages,
   subscribeChatTitles,
   type ChatInterruptDecision,
   type ChatTurnHandle,
@@ -114,6 +115,26 @@ export function useChatSubmitMessage(
       cancelOnPageHide()
     }
   }, [])
+
+  // An AI task asked in a chat writes there how it ended; the open chat shows it.
+  useEffect(() => {
+    if (!libraryId) return
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    void subscribeChatMessages((event) => {
+      if (event.libraryId !== libraryId) return
+      setActiveChatDocument((current) => (
+        current && selectedChatFilePathRef.current === event.path ? { ...current, messages: [...current.messages, event.message] } : current
+      ))
+    }).then((stop) => {
+      if (disposed) stop()
+      else unlisten = stop
+    })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [libraryId, setActiveChatDocument])
 
   // The backend names a new chat after its first turn.
   useEffect(() => {

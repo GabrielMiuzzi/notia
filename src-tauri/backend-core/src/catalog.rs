@@ -60,6 +60,9 @@ pub enum ToolPolicy {
     /// The Python support scripts of `.agent/scripts`, run on the host PC:
     /// the Owner's, where the terminal is.
     Scripts,
+    /// The pages of one public space's wiki: the Owner's assistant on the
+    /// wiki's site, and nowhere else.
+    Wiki,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,9 @@ pub enum ToolCatalogProjection {
     Full,
     ReadOnly,
     PublishedTaskManager,
+    /// The wiki's assistant: its `wiki_*` tools and the questions to the
+    /// person, nothing else.
+    Wiki,
 }
 
 /// Returns the catalog owned by the backend.
@@ -96,12 +102,12 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
         public_tool(
             "request_user_clarification",
             "Solicita un dato que falta antes de continuar.",
-            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance],
+            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance, BackendScope::Wiki],
         ),
         public_tool(
             "request_user_confirmation",
             "Prepara una decisión explícita del usuario.",
-            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance],
+            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance, BackendScope::Wiki],
         ),
         public_tool(
             "get_workspace_context",
@@ -280,6 +286,7 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
     catalog.extend(whatsapp_tools());
     catalog.extend(script_tools());
     catalog.extend(workflow_tools());
+    catalog.extend(wiki_tools());
     catalog.into_iter().map(with_canonical_schema).collect()
 }
 
@@ -409,6 +416,32 @@ fn workflow_tools() -> Vec<ToolDefinition> {
             requires_confirmation: is_workflow_write_tool(name),
         })
         .collect()
+}
+
+/// The wiki's assistant reads its pages freely; every change asks for
+/// confirmation with the text it changes. They exist only in the wiki's
+/// scope.
+fn wiki_tools() -> Vec<ToolDefinition> {
+    use super::public_spaces::assistant::{is_wiki_write_tool, WIKI_READ_TOOLS, WIKI_WRITE_TOOLS};
+    WIKI_READ_TOOLS
+        .into_iter()
+        .chain(WIKI_WRITE_TOOLS)
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: "Lee o cambia las páginas de la wiki.".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            scopes: vec![BackendScope::Wiki],
+            read_only: !is_wiki_write_tool(name),
+            requires_confirmation: is_wiki_write_tool(name),
+        })
+        .collect()
+}
+
+/// What the wiki's assistant may use: its pages and the questions to the
+/// Owner.
+fn is_wiki_scope_tool(tool: &ToolDefinition) -> bool {
+    matches!(tool.name.as_str(), "request_user_clarification" | "request_user_confirmation")
+        || super::public_spaces::assistant::is_wiki_tool(&tool.name)
 }
 
 /// Plan tools open an approval interaction; they never mutate by themselves.
@@ -668,6 +701,7 @@ pub fn restrict_tool_access(tools: Vec<ToolDefinition>, access: ToolAccess, libr
 pub fn tool_policy(tool_name: &str) -> ToolPolicy {
     match tool_name {
         name if super::mail_tools::is_mail_tool(name) => ToolPolicy::Mail,
+        name if super::public_spaces::assistant::is_wiki_tool(name) => ToolPolicy::Wiki,
         "search_web"
         | "get_weather"
         | "request_user_clarification"
@@ -813,6 +847,15 @@ pub fn authorize_tool_call(
         return Err(BackendError::new(
             BackendErrorCode::Forbidden,
             "La herramienta no está disponible en la publicación de Task Manager.",
+            false,
+        ));
+    }
+    // The wiki's chat reaches only that wiki, whatever the projection;
+    // tools without a scope (mail, memory, images…) stay out too.
+    if (context.scope == BackendScope::Wiki || matches!(projection, ToolCatalogProjection::Wiki)) && !is_wiki_scope_tool(tool) {
+        return Err(BackendError::new(
+            BackendErrorCode::Forbidden,
+            "La herramienta no está disponible en el chat de la wiki.",
             false,
         ));
     }
@@ -984,6 +1027,13 @@ pub fn authorize_tool_call(
             "La herramienta financiera requiere autorización del contexto confidencial.",
             false,
         )),
+        // The wiki is edited only by the library's Owner, from its site.
+        ToolPolicy::Wiki if context.actor.is_library_owner() && context.scope == BackendScope::Wiki => Ok(()),
+        ToolPolicy::Wiki => Err(BackendError::new(
+            BackendErrorCode::Forbidden,
+            "Las páginas de la wiki las cambia solo su Owner, desde el chat de la wiki.",
+            false,
+        )),
     }
 }
 
@@ -1090,6 +1140,44 @@ mod tests {
             library_user_id: "user-owner".into(),
             allowed_contexts: vec![CONFIDENTIAL_CONTEXT.into()],
             all_contexts: false,
+        }
+    }
+
+    #[test]
+    fn the_wiki_chat_reaches_only_its_pages_and_only_for_the_owner() {
+        let mut wiki = context(BackendScope::Wiki);
+        wiki.persistence_policy = super::super::PersistencePolicy::EphemeralNoMemory;
+        let names = |context: &BackendRequestContext, principal: &AuthorizationPrincipal, projection| {
+            project_tool_catalog(context, principal, &canonical_tool_catalog(), projection)
+                .expect("catalog")
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>()
+        };
+        let mut tools = names(&wiki, &principal(), ToolCatalogProjection::Wiki);
+        tools.sort();
+        assert_eq!(
+            tools,
+            ["request_user_clarification", "request_user_confirmation", "wiki_create_page", "wiki_edit_page", "wiki_list_pages", "wiki_read_page", "wiki_search", "wiki_write_page"]
+        );
+        // The same scope with any projection: no mail, memory, terminal nor library.
+        assert_eq!(names(&wiki, &principal(), ToolCatalogProjection::Full).len(), tools.len());
+        for scope in [BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance, BackendScope::Graph] {
+            assert!(!names(&context(scope.clone()), &principal(), ToolCatalogProjection::Full).iter().any(|name| name.starts_with("wiki_")), "{scope:?}");
+        }
+        let mut guest = wiki.clone();
+        guest.actor.library_user_id = "user-guest".into();
+        let guest_principal = AuthorizationPrincipal { library_user_id: "user-guest".into(), ..principal() };
+        assert!(!names(&guest, &guest_principal, ToolCatalogProjection::Wiki).iter().any(|name| name.starts_with("wiki_")));
+        let catalog = canonical_tool_catalog();
+        for name in super::super::public_spaces::assistant::WIKI_WRITE_TOOLS {
+            let tool = catalog.iter().find(|tool| tool.name == name).expect("tool");
+            assert!(tool.requires_confirmation && !tool.read_only, "{name}");
+            assert!(tool_schemas().contains_key(name), "{name} has no schema");
+        }
+        for name in super::super::public_spaces::assistant::WIKI_READ_TOOLS {
+            assert!(catalog.iter().any(|tool| tool.name == name && tool.read_only && !tool.requires_confirmation), "{name}");
+            assert!(tool_schemas().contains_key(name), "{name} has no schema");
         }
     }
 

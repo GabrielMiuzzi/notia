@@ -723,8 +723,9 @@ pub(crate) fn append_agent_item(app: &AppHandle, library_id: &str, kind: AgentIt
         AgentItem::Thought => {
             let stamped = workspace::stamp_thought(&crate::local_time::thought_stamp(), &value).ok_or_else(|| {
                 BackendError::invalid_input(format!(
-                    "Un pensamiento debe ser una oración breve de hasta {} caracteres.",
-                    workspace::MAX_THOUGHT_CHARS
+                    "Un pensamiento debe ser una oración breve de hasta {} caracteres y este tiene {}: resumilo y guardalo de nuevo.",
+                    workspace::MAX_THOUGHT_CHARS,
+                    value.chars().count()
                 ))
             })?;
             with_workspace_lock(app, || append_thought_locked(app, library_id, &stamped))

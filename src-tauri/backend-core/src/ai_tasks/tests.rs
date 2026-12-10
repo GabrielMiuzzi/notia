@@ -1,4 +1,4 @@
-use super::prompts::{executor_request, parse_plan, parse_review, phase_guidance, review_request, step_unfinished, step_without_report};
+use super::prompts::{answer_steps, executor_request, parse_plan, parse_review, phase_guidance, review_request, step_unfinished, step_without_report};
 use super::tools::{list_view, new_task, resolve_task};
 use super::workflow::workflow_mermaid;
 use super::*;
@@ -26,7 +26,16 @@ fn the_plan_is_read_from_numbered_lines_or_bullets() {
     let written = parse_plan("No sé cómo hacerlo.", "Trámite:\n1. Pedir la clave\n2. Avisar");
     assert_eq!(written.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(), ["Pedir la clave", "Avisar"]);
     let whole = parse_plan("", "Recuperar la contraseña de Swiss Medical.");
-    assert_eq!(whole, vec![PlannedStep { title: "Cumplir el objetivo".into(), detail: "Recuperar la contraseña de Swiss Medical.".into(), agent: None, workflow: None }]);
+    assert_eq!(whole, vec![PlannedStep { title: "Recuperar la contraseña de Swiss Medical".into(), detail: "Recuperar la contraseña de Swiss Medical.".into(), agent: None, workflow: None }]);
+    // The step made from a long goal takes its first sentence, short.
+    let long = parse_plan("", "Revisar las últimas reuniones grabadas que tengan hablantes sin catalogar y asignarles el nombre según lo hablado. Se debe identificar quién dijo qué.");
+    assert_eq!(long[0].title.chars().count(), 90);
+    assert!(long[0].title.starts_with("Revisar las últimas reuniones grabadas"));
+    assert_eq!(parse_plan("", " ")[0].title, "Cumplir el objetivo");
+    // Headings, bold numbers and «Paso N:» are steps too.
+    let written = parse_plan("### 1. Leer la reunión de las 13:01\n**2.** Nombrar a los hablantes — con rename\nPaso 3: Avisar", "");
+    assert_eq!(written.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(), ["Leer la reunión de las 13:01", "Nombrar a los hablantes", "Avisar"]);
+    assert!(answer_steps("Revisé las reuniones y conviene nombrar a los hablantes.").is_empty());
     let many = (1..=40).map(|index| format!("{index}. Paso {index}")).collect::<Vec<_>>().join("\n");
     assert_eq!(parse_plan(&many, "").len(), MAX_STEPS);
 }
@@ -165,7 +174,7 @@ fn each_phase_gets_its_format_and_reports_are_read() {
     assert!(phase_guidance(AiTaskPhase::Executor).contains("NO TERMINADO:"));
     assert!(step_unfinished("**NO TERMINADO:** falta el permiso"));
     assert!(!step_unfinished("Terminé el paso."));
-    assert!(step_without_report("El modelo no redactó la respuesta final, pero trabajé en el pedido: 2 acciones con herramientas."));
+    assert!(step_without_report("No llegué a redactar la respuesta, pero esto es lo que pasó con el pedido:\n\n- Consultando tus finanzas: listo."));
     assert!(!step_without_report("Informe: concilié 14 movimientos."));
     assert_eq!(AiTaskStatus::from_id("awaiting-approval"), Some(AiTaskStatus::AwaitingApproval));
     assert!(AiTaskPhase::ALL.iter().all(|phase| phase.default_prompt().starts_with('#')));
@@ -396,7 +405,7 @@ fn the_tools_show_the_current_step_and_a_whole_report_on_request() {
     let whole = super::tools::detail_view(&task, super::tools::wanted_step(&serde_json::json!({ "step": 1 })));
     assert_eq!(whole["steps"][0]["report"].as_str().expect("report").len(), 5_000);
     // The next steps are told where the rest of a long report is.
-    assert!(executor_request(&task, 1).contains("(recortado: get_ai_task con step 1 trae el informe completo)"));
+    assert!(executor_request(&task, 1).contains("(recortado: get_ai_task con step = 1 trae el informe completo)"));
     // A report longer than the limit says it was cut.
     let cut = clipped_report(&"y".repeat(MAX_REPORT_CHARS + 10));
     assert!(cut.ends_with(&format!("[Informe recortado: se guardaron {MAX_REPORT_CHARS} de {} caracteres.]", MAX_REPORT_CHARS + 10)));
@@ -554,4 +563,157 @@ fn a_step_may_run_a_workflow_without_the_model() {
     assert!(super::step_workflow_inputs(&task, 1, &[port("cuenta", true)]).is_none(), "a missing required input goes to the executor");
     assert!(super::step_workflow_inputs(&task, 0, &[]).is_none(), "a step without a workflow");
     assert!(executor_request(&task, 1).contains("Este paso es correr el workflow gastos_del_mes"));
+}
+
+#[test]
+fn the_planner_and_the_executor_work_one_source_at_a_time() {
+    use super::prompts::{phase_guidance, APPLY_AS_YOU_READ, ONE_SOURCE_AT_A_TIME};
+    use super::AiTaskPhase;
+    assert!(phase_guidance(AiTaskPhase::Planner).contains(ONE_SOURCE_AT_A_TIME));
+    assert!(phase_guidance(AiTaskPhase::Executor).contains(APPLY_AS_YOU_READ));
+    assert!(!phase_guidance(AiTaskPhase::Review).contains(ONE_SOURCE_AT_A_TIME));
+    assert!(ONE_SOURCE_AT_A_TIME.contains("un paso por fuente que la lea y aplique en ese mismo paso"));
+    // Pasted status of the team is a source; what each person does is not
+    // a step of the task, and the meetings the goal names get their steps.
+    assert!(ONE_SOURCE_AT_A_TIME.contains("nunca un paso tuyo") && ONE_SOURCE_AT_A_TIME.contains("uno por reunión que lea su nota entera"));
+    assert!(ONE_SOURCE_AT_A_TIME.contains("list_saved_meetings") && ONE_SOURCE_AT_A_TIME.contains("read_library_documents"));
+    assert!(phase_guidance(AiTaskPhase::Review).contains("cada fuente que nombra el objetivo"));
+    assert!(phase_guidance(AiTaskPhase::Review).contains("escribí siempre RESULTADO"));
+}
+
+#[test]
+fn the_end_of_a_task_says_how_it_ended_and_gives_the_report() {
+    use super::prompts::finished_message;
+    let step = |title: &str| PlannedStep { title: title.into(), detail: String::new(), agent: None, workflow: None };
+    let mut finished = task();
+    finished.set_plan(vec![step("Reunión del lunes"), step("Reunión del martes"), step("Reunión del jueves")]);
+    done(&mut finished, 0, "Creé 3 tarjetas en Sprint actual.");
+    done(&mut finished, 1, "Creé 2 tarjetas.");
+    done(&mut finished, 2, "Informe: 7 tareas nuevas, 2 bloqueadas.");
+    finished.status = AiTaskStatus::Completed;
+    // The review's result, which is the report when one was asked for.
+    finished.result = Some("Informe de las reuniones:\n- 7 tareas nuevas".into());
+    let message = finished_message(&finished);
+    assert!(message.starts_with("**Terminé la tarea «Ordenar la wiki»** · 3 de 3 pasos hechos."), "{message}");
+    assert!(message.ends_with("Informe de las reuniones:\n- 7 tareas nuevas"));
+    // Without a result, the last step's report.
+    finished.result = None;
+    assert!(finished_message(&finished).ends_with("Informe: 7 tareas nuevas, 2 bloqueadas."));
+
+    // A task that failed says why, what it did and what was left.
+    let mut failed = task();
+    failed.set_plan(vec![step("Reunión del lunes"), step("Reunión del martes"), step("Reunión del jueves")]);
+    done(&mut failed, 0, "Creé 3 tarjetas.");
+    failed.steps[1].status = StepStatus::Failed;
+    failed.steps[1].report = Some("NO TERMINADO: el tablero no existe.".into());
+    failed.status = AiTaskStatus::Failed;
+    failed.error = Some("Un paso no se pudo terminar.".into());
+    let message = finished_message(&failed);
+    assert!(message.starts_with("**La tarea «Ordenar la wiki» falló** · 1 de 3 pasos hechos."), "{message}");
+    assert!(message.contains("**Motivo:** Un paso no se pudo terminar."));
+    assert!(message.contains("- ✓ Reunión del lunes\n- ✗ Reunión del martes: NO TERMINADO: el tablero no existe."));
+    assert!(message.contains("Faltaron 1 paso."));
+    assert!(message.ends_with("La podés reanudar desde Notia → Tareas IA o pidiéndomelo."));
+}
+
+#[test]
+fn a_phase_reads_the_whole_report_of_a_step_of_its_own_task() {
+    use super::prompts::STEP_REPORTS;
+    use super::tools::{detail_view, resolve_task_in, wanted_step};
+    for phase in [AiTaskPhase::Planner, AiTaskPhase::Executor, AiTaskPhase::Review] {
+        assert!(phase_guidance(phase).contains(STEP_REPORTS));
+    }
+    let mut own = task();
+    own.set_plan(vec![PlannedStep { title: "Leer la reunión".into(), detail: String::new(), agent: None, workflow: None }]);
+    done(&mut own, 0, &"dato ".repeat(1_000));
+    let tasks = vec![own];
+    // Without task, a phase reads its own task; outside one, it is asked for.
+    let arguments = serde_json::json!({ "step": 1 });
+    let read = resolve_task_in(&tasks, &arguments, Some("t1")).expect("own task");
+    let view = detail_view(read, wanted_step(&arguments));
+    assert_eq!(view["steps"][0]["report"].as_str().map(|report| report.chars().count()), Some(5_000));
+    assert!(resolve_task(&tasks, &arguments).is_err());
+}
+
+/// A step that failed (a note that already existed, a tool that was
+/// missing) ended the task for the person (2026-12-04): now the task plans
+/// again what is missing, keeping the steps done, with why it failed.
+#[test]
+fn a_failed_step_makes_the_task_plan_again_what_is_missing() {
+    let mut task = task();
+    task.set_plan(parse_plan("1. Listar las reuniones\n2. Nombrar a los hablantes de la primera\n3. Nombrar a los hablantes de la segunda", ""));
+    done(&mut task, 0, "Tres reuniones de hoy.");
+    task.steps[1].report = Some("Creé la nota Identificacion.md.".into());
+    assert!(task.recover(1, "Ejecutor: El documento ya existe: Identificacion.md"));
+    assert_eq!(task.recoveries, 1);
+    assert_eq!(task.next_work(), NextWork::Plan);
+    assert_eq!(task.steps.len(), 1, "only the step done stays");
+    let request = super::prompts::planner_request(&task, &[], &[]);
+    assert!(request.contains("Tres reuniones de hoy."));
+    assert!(request.contains("El paso 2 «Nombrar a los hablantes de la primera» falló: Ejecutor: El documento ya existe"));
+    assert!(request.contains("Creé la nota Identificacion.md."));
+    assert!(request.contains("intento 1 de 2"));
+    assert!(!request.contains("El objetivo se corrigió"));
+    let zone = jiff::tz::TimeZone::UTC;
+    assert_eq!(super::views::card(&task, &zone, 2_000).phase_label, "Un paso falló: planifica de nuevo lo que falta (1 de 2)");
+    task.set_plan(parse_plan("1. Nombrar con identify_meeting_speakers la reunión de las 12:11", ""));
+    assert_eq!(task.recovery, None);
+    assert_eq!(task.steps.len(), 2);
+    assert_eq!(task.steps[1].round, 1);
+    assert_eq!(task.next_work(), NextWork::Execute(1));
+    // After `MAX_RECOVERIES` the step fails for the person.
+    assert!(task.recover(1, "falló otra vez"));
+    task.set_plan(parse_plan("1. Otra forma", ""));
+    assert!(!task.recover(1, "y otra"));
+    assert_eq!(task.recoveries, MAX_RECOVERIES);
+    // A task stored before the count reads as none.
+    let stored: AiTask = serde_json::from_value(serde_json::to_value(super::tests::task()).expect("json")).expect("task");
+    assert_eq!((stored.recoveries, stored.recovery), (0, None));
+}
+
+/// A task that fails its first step plans again from the start, also
+/// told why.
+#[test]
+fn a_task_without_steps_done_plans_again_knowing_what_failed() {
+    let mut task = task();
+    task.set_plan(parse_plan("1. Listar las reuniones\n2. Nombrar", ""));
+    assert!(task.recover(0, "La herramienta solicitada no está disponible para esta operación."));
+    assert!(task.steps.is_empty());
+    assert_eq!(task.next_work(), NextWork::Plan);
+    let request = super::prompts::planner_request(&task, &[], &[]);
+    assert!(request.contains("El paso 1 «Listar las reuniones» falló"));
+    assert!(!request.contains("Lo que ya se hizo"));
+    // The person's correction of the goal drops the note.
+    task.replan(Some("Otro objetivo"), false);
+    assert_eq!(task.recovery, None);
+}
+
+/// «Me darías la lista de las acciones IA»: the step listed them and the
+/// review approved without a result, with a question in its comments, which
+/// reached Telegram instead of the list (2026-12-04).
+#[test]
+fn an_approval_without_a_result_leaves_the_last_report() {
+    let mut task = task();
+    task.set_plan(parse_plan("1. Listar las acciones IA", ""));
+    done(&mut task, 0, "| # | Acción | Estado |\n| 1 | Revisión de cada hora | Pausada |");
+    let effect = task.apply_review(parse_review("VEREDICTO: aprobada\nCOMENTARIOS: Si querés que siga así, podés confirmar."), 2_000);
+    assert_eq!(effect, ReviewEffect::Approved);
+    assert!(task.result.as_deref().is_some_and(|result| result.contains("Revisión de cada hora")));
+    assert_eq!(task.reviews[0].feedback, "Si querés que siga así, podés confirmar.");
+    // With several steps, what each one did, under its title.
+    let mut many = super::tests::task();
+    many.set_plan(parse_plan("1. Volcar el status de Leandro\n2. Volcar el status de Doris", ""));
+    done(&mut many, 0, "Comenté la tarjeta de monitoreo.");
+    done(&mut many, 1, "Comenté la tarjeta de APIM.");
+    many.apply_review(parse_review("VEREDICTO: aprobada\nCOMENTARIOS: Todo bien."), 1);
+    assert_eq!(
+        many.result.as_deref(),
+        Some("**1. Volcar el status de Leandro**\nComenté la tarjeta de monitoreo.\n\n**2. Volcar el status de Doris**\nComenté la tarjeta de APIM.")
+    );
+    // A result the review wrote is still the one that goes.
+    let mut written = super::tests::task();
+    written.set_plan(parse_plan("1. A", ""));
+    done(&mut written, 0, "Informe de A.");
+    written.apply_review(parse_review("VEREDICTO: aprobada\nRESULTADO: A está hecho."), 1);
+    assert_eq!(written.result.as_deref(), Some("A está hecho."));
 }

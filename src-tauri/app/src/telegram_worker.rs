@@ -1603,7 +1603,7 @@ impl Worker {
         if attachments.is_empty() {
             return Err(unread.into_iter().next().unwrap_or_else(|| "No se pudo leer el archivo.".to_string()));
         }
-        let request = if text.is_empty() { bot::DOCUMENT_PROMPT.to_string() } else { text };
+        let request = if text.is_empty() { bot::document_prompt(attachments.len()) } else { text };
         let mut prompt = format!("{request}\n\n{}", origins.join("\n"));
         if !unread.is_empty() {
             prompt.push_str(&format!("\n[No se pudieron leer: {}]", unread.join(" ")));
@@ -1816,7 +1816,7 @@ impl Worker {
         let done = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&run.cancelled);
         crate::image_generation::cancel_when(&control, Arc::clone(&done), move || cancelled.load(Ordering::SeqCst));
-        let result = crate::image_generation::run_command(&self.app, &self.library.id, &control, &run.context.request_id, &command, reference);
+        let result = crate::image_generation::run_command(&self.app, &control, &run.context.request_id, &command, reference);
         done.store(true, Ordering::SeqCst);
         if let Some(id) = notice {
             let _ = block_on(telegram::delete_message(&self.token, chat_id, id));
@@ -2049,6 +2049,8 @@ impl Worker {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            prompt_contexts: None,
+            origin_chat: None,
             fixed_prompt: false,
             ai_task: None,
             workflow_node: None,
@@ -2279,6 +2281,7 @@ impl Worker {
                         hunk_ids: Vec::new(),
                         approve_all,
                         suggestion: proposal,
+                        expired: reply.is_none(),
                     }),
                     acknowledgement: acknowledgement.map(str::to_string),
                     message,

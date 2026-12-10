@@ -653,9 +653,27 @@ pub fn interrupted_message(count: usize) -> String {
 /// what it is, since the router and the agent both see the attachment.
 pub const DOCUMENT_PROMPT: &str = "[Origen: documento de Telegram sin texto. Mirá su contenido y hacé lo que corresponda: si es un comprobante financiero (ticket de compra, factura o boleta de servicio, recibo de sueldo, resumen de tarjeta de crédito), extraé todos los campos legibles y registralo con la herramienta financiera del tipo detectado, sin duplicar como gasto una factura de servicio; si es la foto de un plato o una comida, registrala con log_meal y photoFromMessage reconstruyendo qué es (nombre, descripción e ingredientes con pesos estimados en gramos): Notia la busca o la crea en Recetas y la carga en Salud; si es otra cosa (por ejemplo, una agenda o un calendario, una tarea o apuntes), usá las herramientas que correspondan o preguntá qué hacer. Si son varios, procesalos todos.]";
 
+/// The request of `count` files sent without text: with several, says how
+/// many and that photos of one same thing are one record.
+pub fn document_prompt(count: usize) -> String {
+    if count < 2 {
+        return DOCUMENT_PROMPT.to_string();
+    }
+    format!(
+        "{DOCUMENT_PROMPT}\n[Llegaron {count} archivos sin texto. Mirá primero si muestran lo mismo (por ejemplo varias fotos de la misma medición de la balanza, del mismo plato o del mismo ticket): eso es un solo registro. Si son cosas distintas, registrá cada una. En la respuesta decí qué viste en cada uno y qué hiciste.]"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_files_without_text_say_how_many_came() {
+        assert_eq!(document_prompt(1), DOCUMENT_PROMPT);
+        let several = document_prompt(3);
+        assert!(several.starts_with(DOCUMENT_PROMPT) && several.contains("Llegaron 3 archivos sin texto"), "{several}");
+    }
 
     fn photo(name: &str) -> MessageAttachment {
         MessageAttachment {

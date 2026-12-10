@@ -33,9 +33,7 @@ pub(crate) use biometric::{
     coldpass_biometric_status, coldpass_disable_biometric, coldpass_enable_biometric, coldpass_unlock_biometric,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod browser;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) use browser::BrowserVaults;
+pub(crate) mod browser;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) use browser::test_support;
 

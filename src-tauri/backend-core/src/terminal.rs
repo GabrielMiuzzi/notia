@@ -649,7 +649,7 @@ impl TerminalOutcome {
 
 /// What the model reads once the command ended.
 pub fn tool_result(request: &TerminalRequest, cwd: &str, outcome: TerminalOutcome, elapsed: Duration, transcript: &Transcript) -> Value {
-    json!({
+    let mut result = json!({
         "command": request.command,
         "shell": request.shell.id(),
         "cwd": cwd,
@@ -662,7 +662,16 @@ pub fn tool_result(request: &TerminalRequest, cwd: &str, outcome: TerminalOutcom
         "outputChars": transcript.chars(),
         // The command may have changed anything on the PC, the library too.
         "changed": true,
-    })
+    });
+    // A cut command did not fail on its own: say what to do next once.
+    if outcome == TerminalOutcome::TimedOut {
+        result["note"] = Value::String(format!(
+            "No falló: Notia lo cortó al llegar a timeoutSeconds ({} s) y lo que hizo hasta ahí puede haber quedado a medias. Si hace falta que termine, repetilo una sola vez con un timeoutSeconds mayor (hasta {}), según cuánto avanzó la salida.",
+            request.timeout.as_secs(),
+            MAX_TIMEOUT.as_secs()
+        ));
+    }
+    result
 }
 
 /// The chat message that keeps a finished command: what ran, how it ended
@@ -977,6 +986,8 @@ mod tests {
         let timed_out = tool_result(&request, "C:\\repo", TerminalOutcome::TimedOut, Duration::from_secs(600), &transcript);
         assert_eq!(timed_out["timedOut"], true);
         assert!(timed_out["exitCode"].is_null());
+        assert!(timed_out["note"].as_str().is_some_and(|note| note.starts_with("No falló: Notia lo cortó")));
+        assert!(result.get("note").is_none(), "a command that ended has no note");
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub mod connection;
 pub mod mirror_sync;
 pub mod context;
 pub mod continuation;
+pub mod area_router;
 pub mod device_preferences;
 pub mod control;
 pub mod error;
@@ -127,7 +128,7 @@ pub use ports::{
     LibraryRepository, ScopedDocumentRepository,
 };
 pub use prompt::{
-    compose_system_prompt, load_prompt_parts, load_prompt_parts_with_request,
+    compose_system_prompt, keep_chosen_contexts, load_prompt_parts, load_prompt_parts_with_request, optional_contexts, PromptContextOption,
     resolve_rules_for_format, response_format_for_channel, strip_frontmatter, PromptLoadRequest,
     PromptParts, base_agent_prompt, CONVERSATION_AGENT_PROMPT, DEFAULT_AGENT_PROMPT, DEFAULT_AGENT_RULES,
 };
@@ -191,7 +192,7 @@ pub use markdown_editing::{
     MultiDocumentMarkdownEditRequest, MultiDocumentMarkdownPreview, SemanticMarkdownPreview,
     MAX_MARKDOWN_HUNKS, MAX_MARKDOWN_TAG_CHARS, MAX_MULTI_DOCUMENT_DOCUMENTS, MAX_MULTI_DOCUMENT_EDITS,
 };
-pub use prompt_guidance::{scope_guidance, XGRAPH_AGENT_GUIDE};
+pub use prompt_guidance::{scope_guidance, MARKDOWN_COMPONENTS_GUIDE, XGRAPH_AGENT_GUIDE};
 pub use protocol::{
     AgentRequest, AgentResponse, AttachmentKind, AttachmentRef, BackendEventEnvelope,
     BackendLimits, BackendMessage, BackendRequest, BackendRequestEnvelope, BackendResponse,

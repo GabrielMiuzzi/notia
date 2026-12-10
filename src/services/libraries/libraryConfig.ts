@@ -11,8 +11,8 @@ export interface NotiaLibraryConfig {
     refreshIntervalMs: number
   }
   inkMath?: InkMathPreferences
-  /** `clearApiKey`: erase the stored credential; an empty key alone keeps it. */
-  ia?: AiPreferences & { clearApiKey?: boolean }
+  /** `clearOpencodeApiKey`: erase the stored credential; an empty key alone keeps it. */
+  ia?: AiPreferences & { clearOpencodeApiKey?: boolean }
   telegram?: TelegramPreferences
   contexts?: LibraryContext[]
   /** LlamaCloud credential for finance document extraction, normalized per library. */

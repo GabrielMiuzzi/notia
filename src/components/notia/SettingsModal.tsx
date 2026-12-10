@@ -9,10 +9,9 @@ import {
 } from '../../modules/inkmath/settings'
 import type { InkMathPreferences } from '../../services/preferences/inkMathSettingsStorage'
 import {
-  getDefaultOllamaApiUrl,
-  getSessionAiApiKey,
-  requestAiApiKeyClear,
-  subscribeSessionAiApiKey,
+  getSessionAiKeys,
+  requestAiKeyClear,
+  subscribeSessionAiKeys,
   type AiPreferences,
 } from '../../services/preferences/aiSettingsStorage'
 import { getRuntimeDevice } from '../../utils/platform/getRuntimeDevice'
@@ -30,6 +29,8 @@ import { WhatsAppSection } from './settings/WhatsAppSection'
 import { WeatherSection } from './settings/WeatherSection'
 import { ImageModelsSection } from './settings/ImageModelsSection'
 import { AiModelPicker } from './settings/AiModelPicker'
+import { OpenCodeUsageSection } from './settings/OpenCodeUsageSection'
+import { WebSearchSection } from './settings/WebSearchSection'
 import { ConfirmationsSection } from './settings/ConfirmationsSection'
 import { RunModeSection } from './settings/RunModeSection'
 import { DiagnosticsSection } from './settings/DiagnosticsSection'
@@ -90,6 +91,9 @@ import './settings/settings.css'
 const OWNER_USER_ID = 'user-owner'
 const OWNER_ROLE_ID = 'role-owner'
 const THINKING_LEVEL_LABELS = { low: 'Bajo', medium: 'Medio', high: 'Alto' } as const
+/** The preference of each model slot. */
+const AI_MODEL_FIELDS = { general: 'opencodeModel', image: 'opencodeImageModel', routing: 'opencodeRoutingModel' } as const
+type AiModelSlot = keyof typeof AI_MODEL_FIELDS
 const FINANCE_DELETED_DATA = ['Cuentas', 'Categorías personalizadas', 'Movimientos', 'Tickets', 'Productos y precios', 'Sueldos', 'Ahorro', 'Cuotas', 'Inversiones', 'Archivos de extracción']
 
 interface SettingsModalProps {
@@ -156,7 +160,7 @@ export function SettingsModal({
   const [qwen3TtsStatus, setQwen3TtsStatus] = useState('Consultando el runtime local...')
   const [isCheckingQwen3Tts, setIsCheckingQwen3Tts] = useState(false)
   const [qwen3TtsLoadedSelection, setQwen3TtsLoadedSelection] = useState<{ model: string, device: string } | null>(null)
-  const sessionApiKey = useSyncExternalStore(subscribeSessionAiApiKey, getSessionAiApiKey)
+  const sessionKeys = useSyncExternalStore(subscribeSessionAiKeys, getSessionAiKeys)
   // The backend normalizes the preferences when it stores them.
   const incomingAiPreferences = {
     ...aiPreferences,
@@ -164,7 +168,7 @@ export function SettingsModal({
     showPlan: aiPreferences.showPlan ?? true,
     showReasoningSummary: aiPreferences.showReasoningSummary ?? true,
     editProgressMessage: aiPreferences.editProgressMessage ?? true,
-    apiKey: sessionApiKey,
+    opencodeApiKey: sessionKeys.opencodeApiKey,
   }
   const requestedSection = useAppSelector(selectSettingsActiveSection)
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
@@ -196,11 +200,10 @@ export function SettingsModal({
       })
     return () => { active = false }
   }, [activeSection, open, qwen3TtsLoadedSelection, qwen3TtsPreferences.model, qwen3TtsPreferences.device])
-  const [ollamaUrlDraft, setOllamaUrlDraft] = useState(incomingAiPreferences.ollamaUrl)
-  const [apiKeyDraft, setApiKeyDraft] = useState(incomingAiPreferences.apiKey)
-  const [selectedModelDraft, setSelectedModelDraft] = useState(incomingAiPreferences.selectedModel)
-  const [imageModelDraft, setImageModelDraft] = useState(incomingAiPreferences.imageModel ?? '')
-  const [routingModelDraft, setRoutingModelDraft] = useState(incomingAiPreferences.routingModel ?? '')
+  const [opencodeApiKeyDraft, setOpencodeApiKeyDraft] = useState(incomingAiPreferences.opencodeApiKey)
+  const [opencodeModelDraft, setOpencodeModelDraft] = useState(incomingAiPreferences.opencodeModel ?? '')
+  const [opencodeImageModelDraft, setOpencodeImageModelDraft] = useState(incomingAiPreferences.opencodeImageModel ?? '')
+  const [opencodeRoutingModelDraft, setOpencodeRoutingModelDraft] = useState(incomingAiPreferences.opencodeRoutingModel ?? '')
   const [skipConfirmationDraft, setSkipConfirmationDraft] = useState(incomingAiPreferences.skipConfirmation ?? [])
   const [thinkingEnabledDraft, setThinkingEnabledDraft] = useState(incomingAiPreferences.thinkingEnabled)
   const [thinkingLevelDraft, setThinkingLevelDraft] = useState(incomingAiPreferences.thinkingLevel)
@@ -305,11 +308,10 @@ export function SettingsModal({
   const ocrDebounceMs = clampOcrDebounceMs(inkMathPreferences.debounceMs)
   const ocrDebounceLabel = `${ocrDebounceMs} ms`
   const draftAiPreferences: AiPreferences = {
-    ollamaUrl: ollamaUrlDraft,
-    apiKey: apiKeyDraft,
-    selectedModel: selectedModelDraft,
-    imageModel: imageModelDraft,
-    routingModel: routingModelDraft,
+    opencodeApiKey: opencodeApiKeyDraft,
+    opencodeModel: opencodeModelDraft,
+    opencodeImageModel: opencodeImageModelDraft,
+    opencodeRoutingModel: opencodeRoutingModelDraft,
     skipConfirmation: skipConfirmationDraft,
     thinkingEnabled: thinkingEnabledDraft,
     thinkingLevel: thinkingLevelDraft,
@@ -318,18 +320,23 @@ export function SettingsModal({
     showReasoningSummary: showReasoningSummaryDraft,
     editProgressMessage: editProgressMessageDraft,
   }
-  const selectedModelOption = availableModels.find((model) => model.name === selectedModelDraft) ?? null
+  const modelDrafts: Record<AiModelSlot, string> = { general: opencodeModelDraft, image: opencodeImageModelDraft, routing: opencodeRoutingModelDraft }
+  const modelDraftSetters: Record<AiModelSlot, (value: string) => void> = { general: setOpencodeModelDraft, image: setOpencodeImageModelDraft, routing: setOpencodeRoutingModelDraft }
+  const changeModel = (slot: AiModelSlot, value: string) => {
+    modelDraftSetters[slot](value)
+    onAiPreferencesChange({ ...draftAiPreferences, [AI_MODEL_FIELDS[slot]]: value })
+  }
+  const selectedModelOption = availableModels.find((model) => model.name === modelDrafts.general) ?? null
 
   useEffect(() => {
     if (!open) {
       return
     }
 
-    setOllamaUrlDraft(incomingAiPreferences.ollamaUrl)
-    setApiKeyDraft(incomingAiPreferences.apiKey)
-    setSelectedModelDraft(incomingAiPreferences.selectedModel)
-    setImageModelDraft(incomingAiPreferences.imageModel ?? '')
-    setRoutingModelDraft(incomingAiPreferences.routingModel ?? '')
+    setOpencodeApiKeyDraft(incomingAiPreferences.opencodeApiKey)
+    setOpencodeModelDraft(incomingAiPreferences.opencodeModel ?? '')
+    setOpencodeImageModelDraft(incomingAiPreferences.opencodeImageModel ?? '')
+    setOpencodeRoutingModelDraft(incomingAiPreferences.opencodeRoutingModel ?? '')
     setSkipConfirmationDraft(incomingAiPreferences.skipConfirmation ?? [])
     setThinkingEnabledDraft(incomingAiPreferences.thinkingEnabled)
     setThinkingLevelDraft(incomingAiPreferences.thinkingLevel)
@@ -338,11 +345,10 @@ export function SettingsModal({
     setShowReasoningSummaryDraft(incomingAiPreferences.showReasoningSummary)
     setEditProgressMessageDraft(incomingAiPreferences.editProgressMessage)
   }, [
-    incomingAiPreferences.apiKey,
-    incomingAiPreferences.ollamaUrl,
-    incomingAiPreferences.selectedModel,
-    incomingAiPreferences.imageModel,
-    incomingAiPreferences.routingModel,
+    incomingAiPreferences.opencodeApiKey,
+    incomingAiPreferences.opencodeModel,
+    incomingAiPreferences.opencodeImageModel,
+    incomingAiPreferences.opencodeRoutingModel,
     incomingAiPreferences.skipConfirmation,
     incomingAiPreferences.thinkingEnabled,
     incomingAiPreferences.thinkingLevel,
@@ -473,18 +479,17 @@ export function SettingsModal({
         const names = models.map((model) => model.name)
         setAvailableModels(models)
 
-        const nextSelectedModel = currentPreferences.selectedModel && names.includes(currentPreferences.selectedModel)
-          ? currentPreferences.selectedModel
-          : names[0] ?? ''
+        const current = currentPreferences.opencodeModel ?? ''
+        const nextSelectedModel = current && names.includes(current) ? current : names[0] ?? ''
 
-        if (nextSelectedModel !== currentPreferences.selectedModel) {
+        if (nextSelectedModel !== current) {
           onAiPreferencesChange({
             ...currentPreferences,
-            selectedModel: nextSelectedModel,
+            opencodeModel: nextSelectedModel,
           })
         }
 
-        setSelectedModelDraft(nextSelectedModel)
+        setOpencodeModelDraft(nextSelectedModel)
       })
       .catch((error) => {
         if (cancelled) {
@@ -511,7 +516,7 @@ export function SettingsModal({
 
   const commitAiPreferences = () => {
     // Emptying the field is the only way to erase the stored credential.
-    if (!apiKeyDraft.trim() && getSessionAiApiKey()) requestAiApiKeyClear()
+    if (!opencodeApiKeyDraft.trim() && getSessionAiKeys().opencodeApiKey) requestAiKeyClear()
     onAiPreferencesChange(draftAiPreferences)
   }
 
@@ -1167,7 +1172,7 @@ export function SettingsModal({
                 </SettingsCard>
               ) : activeSection === 'InkMath' ? (
                 <SettingsCard>
-                  <SettingsRow label="Debounce OCR" description="Inactividad que espera antes de enviar la fórmula manuscrita a Ollama." htmlFor="notia-settings-ocr">
+                  <SettingsRow label="Debounce OCR" description="Inactividad que espera antes de enviar la fórmula manuscrita a la IA." htmlFor="notia-settings-ocr">
                     <SettingsRange
                       id="notia-settings-ocr"
                       label="Debounce OCR"
@@ -1182,34 +1187,21 @@ export function SettingsModal({
                 </SettingsCard>
               ) : activeSection === 'IA' ? (
                 <>
-                  <SettingsCard title="Conexión">
-                    <SettingsRow label="Host" description="Ollama Cloud por defecto. Podés usar una URL local propia." htmlFor="notia-settings-ollama-host">
-                      <input
-                        id="notia-settings-ollama-host"
-                        className="notia-settings-field notia-settings-field--mono"
-                        type="text"
-                        inputMode="url"
-                        value={ollamaUrlDraft}
-                        placeholder={getDefaultOllamaApiUrl()}
-                        onChange={(event) => setOllamaUrlDraft(event.target.value)}
-                        onBlur={commitAiPreferences}
-                        onKeyDown={commitAiOnEnter}
-                      />
-                    </SettingsRow>
+                  <SettingsCard title="OpenCode Go">
                     <SettingsRow
-                      label="API key"
+                      label="API key de OpenCode Go"
                       htmlFor="notia-settings-api-key"
-                      badge={<SettingsBadge tone={draftAiPreferences.apiKey ? 'accent' : undefined}>{draftAiPreferences.apiKey ? 'Configurada' : 'No configurada'}</SettingsBadge>}
-                      description={<>Se envía como <code>Authorization: Bearer</code>. Se guarda solo en <code>.notia/notiaConfig.json</code> de la biblioteca activa; no compartas ese archivo.</>}
+                      badge={<SettingsBadge tone={opencodeApiKeyDraft ? 'accent' : undefined}>{opencodeApiKeyDraft ? 'Configurada' : 'No configurada'}</SettingsBadge>}
+                      description={<>La creás en la consola de opencode.ai, con una suscripción a Go. Se guarda solo en <code>.notia/notiaConfig.json</code> de la biblioteca activa; no compartas ese archivo.</>}
                     >
                       <input
                         id="notia-settings-api-key"
                         className="notia-settings-field"
                         type="password"
-                        value={apiKeyDraft}
-                        placeholder="ollama-api-key"
+                        value={opencodeApiKeyDraft}
+                        placeholder="opencode-api-key"
                         autoComplete="off"
-                        onChange={(event) => setApiKeyDraft(event.target.value)}
+                        onChange={(event) => setOpencodeApiKeyDraft(event.target.value)}
                         onBlur={commitAiPreferences}
                         onKeyDown={commitAiOnEnter}
                       />
@@ -1220,46 +1212,38 @@ export function SettingsModal({
                       </NotiaButton>
                     </SettingsFooter>
                   </SettingsCard>
+                  <OpenCodeUsageSection key={sessionKeys.opencodeApiKey ? 'con-clave' : 'sin-clave'} preferences={aiPreferences} />
                   <SettingsCard title="Modelos">
                     <SettingsRow label="Modelo general" description="Responde los chats, Telegram, las Tareas y Acciones IA.">
                       <AiModelPicker
                         id="notia-ai-model-select-menu"
                         label="Modelo general"
-                        value={selectedModelDraft}
+                        value={modelDrafts.general}
                         models={availableModels}
                         loading={isLoadingModels}
-                        onChange={(nextValue) => {
-                          setSelectedModelDraft(nextValue)
-                          onAiPreferencesChange({ ...draftAiPreferences, selectedModel: nextValue })
-                        }}
+                        onChange={(nextValue) => changeModel('general', nextValue)}
                       />
                     </SettingsRow>
                     <SettingsRow label="Modelo para imágenes" description="Lee las fotos, los PDF escaneados y las fórmulas a mano. Elegí uno con Vision.">
                       <AiModelPicker
                         id="notia-ai-image-model-select-menu"
                         label="Modelo para imágenes"
-                        value={imageModelDraft}
+                        value={modelDrafts.image}
                         models={availableModels}
                         loading={isLoadingModels}
                         emptyLabel="Igual que el general"
-                        onChange={(nextValue) => {
-                          setImageModelDraft(nextValue)
-                          onAiPreferencesChange({ ...draftAiPreferences, imageModel: nextValue })
-                        }}
+                        onChange={(nextValue) => changeModel('image', nextValue)}
                       />
                     </SettingsRow>
                     <SettingsRow label="Modelo para routing" description="Hace la primera llamada de cada mensaje: elige las herramientas, el agente y si hace falta thinking. Conviene uno chico y rápido.">
                       <AiModelPicker
                         id="notia-ai-routing-model-select-menu"
                         label="Modelo para routing"
-                        value={routingModelDraft}
+                        value={modelDrafts.routing}
                         models={availableModels}
                         loading={isLoadingModels}
                         emptyLabel="Igual que el general"
-                        onChange={(nextValue) => {
-                          setRoutingModelDraft(nextValue)
-                          onAiPreferencesChange({ ...draftAiPreferences, routingModel: nextValue })
-                        }}
+                        onChange={(nextValue) => changeModel('routing', nextValue)}
                       />
                     </SettingsRow>
                     {modelsErrorMessage ? <SettingsNotice tone="error">{modelsErrorMessage}</SettingsNotice> : null}
@@ -1567,6 +1551,8 @@ export function SettingsModal({
                 <WebhookSection libraryId={activeLibrary?.id ?? null} />
               ) : activeSection === 'Cuentas asociadas' ? (
                 <MailAccountsSection libraryId={activeLibrary?.id ?? null} />
+              ) : activeSection === 'Búsqueda web' ? (
+                <WebSearchSection />
               ) : activeSection === 'Imágenes' ? (
                 <ImageModelsSection />
               ) : activeSection === 'Clima' ? (

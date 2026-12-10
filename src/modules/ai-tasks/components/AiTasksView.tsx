@@ -5,7 +5,7 @@ import { useAiTasks } from '../hooks/useAiTasks'
 import { useAppDispatch } from '../../../store/hooks'
 import { setRightChatPanelOpen } from '../../../features/ui/uiSlice'
 import { aiTasksErrorMessage, answerAiTask, cancelAiTask, deleteAiTask, pauseAiTask, resumeAiTask, setAiTaskStepPause } from '../services/aiTasksService'
-import { setAiTaskChatFocus } from '../services/aiTaskChatFocus'
+import { getAiTaskChatFocus, setAiTaskChatFocus } from '../services/aiTaskChatFocus'
 import type { AiTaskAnswer, AiTaskCard } from '../types/aiTasksTypes'
 import { AiTaskDetailPanel } from './AiTaskDetailPanel'
 import { AiTaskLiveThinking } from './AiTaskThinkingBlock'
@@ -38,7 +38,11 @@ function TaskCardView({ task, selected, onOpen }: { task: AiTaskCard; selected: 
  */
 export function AiTasksView({ library }: { library: NotiaLibrary }) {
   const dispatch = useAppDispatch()
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // Coming back to the tab reopens the task the side chat talks about.
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const chatFocus = getAiTaskChatFocus()
+    return chatFocus && chatFocus.libraryId === library.id ? chatFocus.taskId : null
+  })
   // The part of the workflow the side chat talks about, within the open task.
   const [focus, setFocus] = useState<{ taskId: string; node: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -69,10 +73,11 @@ export function AiTasksView({ library }: { library: NotiaLibrary }) {
   const focusedLabel = selected?.nodes.find((node) => node.id === focusedNode)?.label ?? 'Toda la tarea'
 
   // The side chat follows the open task and the part tapped.
+  // Leaving the tab keeps it, so the chat and the selection survive the switch.
   useEffect(() => {
+    if (!selected && selectedId) return
     setAiTaskChatFocus(selected ? { libraryId: library.id, taskId: selected.id, taskTitle: selected.title, node: focusedNode, nodeLabel: focusedLabel } : null)
-  }, [library.id, selected, focusedNode, focusedLabel])
-  useEffect(() => () => setAiTaskChatFocus(null), [])
+  }, [library.id, selected, selectedId, focusedNode, focusedLabel])
 
   const focusNode = useCallback((node: string | null) => {
     if (selectedId) setFocus({ taskId: selectedId, node })

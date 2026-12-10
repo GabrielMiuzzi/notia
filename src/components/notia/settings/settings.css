@@ -1057,3 +1057,4 @@
 .notia-settings-modal .notia-public-space-picker-head .notia-settings-field { flex: 1; width: auto; }
 .notia-public-space-picker .notia-public-space-options { max-height: 280px; overflow-y: auto; }
 .notia-public-space-picker .notia-settings-empty { padding: 12px 4px 4px; }
+.notia-settings-image-progress[data-exhausted="true"] > span { background: var(--settings-danger); }

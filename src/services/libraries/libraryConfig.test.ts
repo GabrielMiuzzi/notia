@@ -7,9 +7,8 @@ vi.mock('../transport', () => ({
 }))
 
 const aiPreferences = {
-  ollamaUrl: 'https://ollama.com',
-  apiKey: 'library-key',
-  selectedModel: 'qwen3',
+  opencodeApiKey: 'library-key',
+  opencodeModel: 'glm-5.3',
   thinkingEnabled: true,
   thinkingLevel: 'medium' as const,
 }

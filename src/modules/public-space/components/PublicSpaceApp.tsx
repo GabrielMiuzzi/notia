@@ -2,9 +2,11 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { OwnerEditorController } from '../editor/OwnerPageEditor'
 import {
   createOwnerEntry,
+  deleteOwnerFolder,
   deleteOwnerPage,
   discardOwnerChanges,
   mergeOwnerChanges,
+  moveOwnerPage,
   PublicSpaceError,
   readOwnerSession,
   readPage,
@@ -14,17 +16,20 @@ import {
   signOutOwner,
   type OwnerEntryKind,
   type OwnerSession,
+  type PageMove,
   type PublicPage,
   type PublicSpace,
 } from '../services/publicSpaceClient'
+import type { IndexDeletion } from './IndexContextMenu'
 import { ConfirmDialog, LoginDialog, NameDialog } from './OwnerDialogs'
 import { PageArticle } from './PageArticle'
 import { PageOutline } from './PageOutline'
 import { SearchDialog } from './SearchDialog'
 import { SpaceSidebar, type IndexEditing } from './SpaceSidebar'
 
-// The app's editor loads only for the signed-in Owner.
+// The app's editor and the AI chat load only for the signed-in Owner.
 const OwnerPageEditor = lazy(() => import('../editor/OwnerPageEditor'))
+const WikiAssistantChat = lazy(() => import('../editor/WikiAssistantChat'))
 
 type Theme = 'light' | 'dark'
 const THEME_KEY = 'notia-public-space-theme'
@@ -65,7 +70,7 @@ interface Loaded {
 type OwnerDialog =
   | { kind: 'login' }
   | { kind: 'create'; entry: OwnerEntryKind; folder: string; after?: string }
-  | { kind: 'delete'; page: PublicPage }
+  | { kind: 'delete'; target: IndexDeletion }
   | { kind: 'discard'; page: PublicPage }
   | { kind: 'merge-conflict'; page: PublicPage; message: string }
 
@@ -91,6 +96,9 @@ export function PublicSpaceApp() {
   const [dialog, setDialog] = useState<OwnerDialog | null>(null)
   const [editing, setEditing] = useState(true)
   const [editorReload, setEditorReload] = useState(0)
+  /** The AI chat panel: open, and loaded once it was opened (it keeps its turn while hidden). */
+  const [chatOpen, setChatOpen] = useState(false)
+  const [chatLoaded, setChatLoaded] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   /** What the editor last said of the open page's pending changes. */
   const [pendingOf, setPendingOf] = useState<{ path: string; pending: boolean } | null>(null)
@@ -213,6 +221,18 @@ export function PublicSpaceApp() {
     setPageVersion((current) => current + 1)
   }, [])
 
+  /** The AI chat changed pages: the index, the page and the editor read them again. */
+  const afterAssistantChange = useCallback(() => {
+    setPendingOf(null)
+    setEditorReload((value) => value + 1)
+    refreshSite()
+  }, [refreshSite])
+
+  const toggleChat = () => {
+    setChatLoaded(true)
+    setChatOpen((open) => !open)
+  }
+
   const signIn = async (username: string, password: string, remember: boolean) => {
     await signInOwner(username, password, remember)
     // The page comes again with what the editor needs.
@@ -305,19 +325,52 @@ export function PublicSpaceApp() {
     setNotice('Cambios descartados: la página volvió a la versión publicada.')
   }
 
-  const removePage = async (current: PublicPage) => {
-    if (!current.path) return
-    await deleteOwnerPage(current.path)
+  const openPath = page?.path
+  const openUrl = page?.url
+
+  /** Deletes a page or a folder (from the bar, the index menu or a right click); Rust says which page to show next. */
+  const removeEntry = async (target: IndexDeletion) => {
+    await saveEditor()
+    const deleted = target.kind === 'page' ? await deleteOwnerPage(target.path) : await deleteOwnerFolder(target.folder)
     setDialog(null)
     setSpaceVersion((value) => value + 1)
-    const target = current.previous?.url ?? current.next?.url ?? '/'
-    if (target === '/') {
+    const openGone = openPath !== undefined && (target.kind === 'page'
+      ? openPath === target.path
+      : openPath.toLowerCase().startsWith(`${target.folder.toLowerCase()}/`))
+    if (!openGone) {
+      // The open page may have other neighbours now.
+      setPageVersion((value) => value + 1)
+    } else if (deleted.url) {
+      navigate(deleted.url)
+    } else {
       window.history.pushState(null, '', '/')
       setPath('/')
+    }
+    if ('pages' in deleted) {
+      setNotice(`Carpeta eliminada con ${deleted.pages === 1 ? '1 página' : `${deleted.pages} páginas`}: la anterior y la siguiente quedaron unidas.`)
     } else {
-      navigate(target)
+      setNotice('Página eliminada: la anterior y la siguiente quedaron unidas.')
     }
   }
+  /** A page dragged in the index: Rust moves it and sets the reading order. */
+  const movePage = useCallback(async (move: PageMove) => {
+    try {
+      await saveEditor()
+      const moved = await moveOwnerPage(move)
+      setSpaceVersion((value) => value + 1)
+      if (openPath === move.path && moved.url !== openUrl) {
+        // Its folder changed, and so did its address.
+        window.history.replaceState(null, '', moved.url + window.location.hash)
+        setPath(moved.url)
+      } else {
+        // The open page may have other neighbours now.
+        setPageVersion((value) => value + 1)
+      }
+      setNotice('Página movida: la página siguiente y la anterior se actualizaron.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'No se pudo mover la página.')
+    }
+  }, [openPath, openUrl, saveEditor])
 
   const onEditorSaved = useCallback(() => {
     // Titles of the index and of the page follow the text.
@@ -325,6 +378,9 @@ export function PublicSpaceApp() {
     indexTimerRef.current = window.setTimeout(() => setSpaceVersion((current) => current + 1), INDEX_REFRESH_DELAY_MS)
   }, [])
 
+  // Pages are dragged, and pages and folders deleted from the index, only
+  // while the open page is in the editor, not in «Vista previa».
+  const canChangeIndex = owner && Boolean(openPath) && editing
   const indexEditing = useMemo<IndexEditing | null>(() => (owner
     ? {
       onAddPage: (folder) => void askCreate('page', folder),
@@ -333,15 +389,17 @@ export function PublicSpaceApp() {
         const root = space?.roots?.[0]
         if (root) void askCreate('group', root)
       },
+      onMovePage: canChangeIndex ? (move) => void movePage(move) : null,
+      onDelete: canChangeIndex ? (target) => setDialog({ kind: 'delete', target }) : null,
     }
-    : null), [askCreate, owner, space?.roots])
+    : null), [askCreate, canChangeIndex, movePage, owner, space?.roots])
 
   const currentUrl = page?.url ?? pagePath ?? ''
   const editable = owner && page?.path ? page : null
   const pending = editable ? (pendingOf && pendingOf.path === editable.path ? pendingOf.pending : Boolean(editable.pending)) : false
 
   return (
-    <div className="ps-root" data-theme={theme} data-owner={owner || undefined}>
+    <div className="ps-root" data-theme={theme} data-owner={owner || undefined} data-chat-open={(owner && chatOpen) || undefined}>
       <a className="ps-skip" href="#ps-content">Saltar al contenido</a>
       <header className="ps-header">
         <button type="button" className="ps-icon-button ps-menu-button" aria-label="Índice" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
@@ -363,6 +421,20 @@ export function PublicSpaceApp() {
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 016.5 3a5.5 5.5 0 106.5 6.5z" /></svg>
           )}
         </button>
+        {owner ? (
+          <button
+            type="button"
+            className="ps-button ps-chat-toggle"
+            aria-expanded={chatOpen}
+            aria-controls="ps-wiki-chat"
+            aria-label={chatOpen ? 'Cerrar el chat de IA' : 'Abrir el chat de IA'}
+            title="Chat de IA de la wiki"
+            onClick={toggleChat}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l1.4 3.6L13 6.5 9.4 7.9 8 11.5 6.6 7.9 3 6.5l3.6-1.4zM12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z" /></svg>
+            <span className="ps-chat-toggle-label">IA</span>
+          </button>
+        ) : null}
         {owner ? (
           <div className="ps-account">
             <span className="ps-account-badge">Owner</span>
@@ -406,7 +478,7 @@ export function PublicSpaceApp() {
                 <button type="button" className={`ps-button${editable.draft ? ' ps-button--primary' : ''}`} onClick={() => void togglePublished(editable)}>
                   {editable.draft ? 'Publicar' : 'Despublicar'}
                 </button>
-                <button type="button" className="ps-button ps-button--danger" onClick={() => setDialog({ kind: 'delete', page: editable })}>
+                <button type="button" className="ps-button ps-button--danger" onClick={() => setDialog({ kind: 'delete', target: { kind: 'page', path: editable.path as string, title: editable.title } })}>
                   Eliminar
                 </button>
               </div>
@@ -462,6 +534,20 @@ export function PublicSpaceApp() {
         </main>
         <aside className="ps-aside">{page && !(editable && editing) ? <PageOutline outline={page.outline} onJump={(id) => { window.history.replaceState(null, '', `#${id}`); jumpTo(id) }} /> : null}</aside>
       </div>
+      {owner && chatLoaded ? (
+        <aside id="ps-wiki-chat" className="ps-chat-panel" aria-label="Chat de IA de la wiki" hidden={!chatOpen}>
+          <Suspense fallback={<div className="ps-loading" role="status" aria-label="Abriendo el chat"><span /><span /><span /></div>}>
+            <WikiAssistantChat
+              theme={theme}
+              openPage={openPath ?? null}
+              openPageTitle={editable ? editable.title : null}
+              onBeforeTurn={saveEditor}
+              onDataChanged={afterAssistantChange}
+              onClose={() => setChatOpen(false)}
+            />
+          </Suspense>
+        </aside>
+      ) : null}
       {searchOpen ? <SearchDialog onClose={() => setSearchOpen(false)} onNavigate={navigate} /> : null}
       {notice ? <div className="ps-notice" role="status">{notice}</div> : null}
       {dialog?.kind === 'login' ? <LoginDialog rememberedUsername={session.username ?? null} onSignIn={signIn} onClose={() => setDialog(null)} /> : null}
@@ -498,10 +584,12 @@ export function PublicSpaceApp() {
       ) : null}
       {dialog?.kind === 'delete' ? (
         <ConfirmDialog
-          title="Eliminar la página"
-          message={`«${dialog.page.title}» se elimina de la biblioteca. Las páginas de antes y de después quedan unidas.`}
-          confirmLabel="Eliminar"
-          onConfirm={() => removePage(dialog.page)}
+          title={dialog.target.kind === 'page' ? 'Eliminar la página' : 'Eliminar la carpeta'}
+          message={dialog.target.kind === 'page'
+            ? `«${dialog.target.title}» se elimina de la biblioteca. Las páginas de antes y de después quedan unidas.`
+            : `La carpeta «${dialog.target.title}» se elimina de la biblioteca con todo lo que tiene: sus páginas, sus subcarpetas y sus archivos. Las páginas de antes y de después quedan unidas. No se puede deshacer.`}
+          confirmLabel={dialog.target.kind === 'page' ? 'Eliminar' : 'Eliminar carpeta'}
+          onConfirm={() => removeEntry(dialog.target)}
           onClose={() => setDialog(null)}
         />
       ) : null}

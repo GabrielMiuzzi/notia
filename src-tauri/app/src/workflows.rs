@@ -802,9 +802,6 @@ fn run_image_node(context: &NodeContext, workflow: &Workflow, node: &flows::Node
     } else {
         None
     };
-    if let Some(url) = crate::backend_runtime::local_ollama_url(context.app, context.library_id) {
-        crate::image_generation::release_ollama_gpu(&url);
-    }
     let (png, job) = crate::image_generation::draw(context.app, context.control, image_step.job, reference).map_err(|error| error.message)?;
     let size = job.size.unwrap_or((1024, 1024));
     let id = format!("img-{}", Uuid::new_v4().simple());
@@ -893,6 +890,8 @@ fn ai_turn(context: &NodeContext, config: &flows::AiNodeConfig, turn: &WorkflowN
         tool_areas: None,
         thinking: None,
         conversational: false,
+        prompt_contexts: None,
+        origin_chat: None,
         fixed_prompt: config.agent.is_some(),
         ai_task: None,
         workflow_node: Some(turn.clone()),
@@ -1629,9 +1628,8 @@ mod tests {
     /// The real models on this PC: an AI node writes what to draw and the
     /// Image node draws it. `NOTIA_WORKFLOW_PROBE_DATA` is the app data
     /// folder that holds `image-models/` (for example
-    /// `~/.local/share/com.gabriel.notia`); `NOTIA_WORKFLOW_PROBE_OLLAMA` and
-    /// `NOTIA_WORKFLOW_PROBE_MODEL` are the provider, and
-    /// `NOTIA_WORKFLOW_PROBE_KEY` its key when it has one:
+    /// `~/.local/share/com.gabriel.notia`); `NOTIA_WORKFLOW_PROBE_KEY` and
+    /// `NOTIA_WORKFLOW_PROBE_MODEL` are the OpenCode Go key and model:
     /// `cargo test -p notia-app the_real_models_describe_and_draw -- --ignored --nocapture`.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[test]
@@ -1639,8 +1637,8 @@ mod tests {
     fn the_real_models_describe_and_draw() {
         use crate::backend::workflows::run::{NodeStatus, RunStatus};
         use crate::host::{AppPaths, HostPorts};
-        let (Some(data), Ok(url), Ok(model)) = (std::env::var_os("NOTIA_WORKFLOW_PROBE_DATA"), std::env::var("NOTIA_WORKFLOW_PROBE_OLLAMA"), std::env::var("NOTIA_WORKFLOW_PROBE_MODEL")) else {
-            eprintln!("faltan NOTIA_WORKFLOW_PROBE_DATA, NOTIA_WORKFLOW_PROBE_OLLAMA o NOTIA_WORKFLOW_PROBE_MODEL");
+        let (Some(data), Ok(key), Ok(model)) = (std::env::var_os("NOTIA_WORKFLOW_PROBE_DATA"), std::env::var("NOTIA_WORKFLOW_PROBE_KEY"), std::env::var("NOTIA_WORKFLOW_PROBE_MODEL")) else {
+            eprintln!("faltan NOTIA_WORKFLOW_PROBE_DATA, NOTIA_WORKFLOW_PROBE_KEY o NOTIA_WORKFLOW_PROBE_MODEL");
             return;
         };
         let app = crate::create_app(AppPaths::new(Some(PathBuf::from(data)), None), HostPorts::default());
@@ -1649,9 +1647,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("notia-workflow-probe-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).expect("library");
         app.state::<LibraryBindingRegistry>().register_desktop_root("probe-lib", &root).expect("binding");
-        let key = std::env::var("NOTIA_WORKFLOW_PROBE_KEY").unwrap_or_default();
         app.state::<crate::backend_runtime::BackendRuntimeState>()
-            .configure_from_library_config(&json!({ "ia": { "ollamaUrl": url, "selectedModel": model, "apiKey": key, "thinkingEnabled": false } }))
+            .configure_from_library_config(&json!({ "ia": { "opencodeApiKey": key, "opencodeModel": model, "thinkingEnabled": false } }))
             .expect("provider");
         write_workflow_file(&root, json!({
             "version": 1, "name": "portada",

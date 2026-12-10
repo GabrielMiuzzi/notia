@@ -31,15 +31,23 @@ fn ai_preferences(config: &Value) -> Value {
     let ia = config.get("ia").cloned().unwrap_or(Value::Null);
     let text = |key: &str| ia.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     json!({
-        "ollamaUrl": text("ollamaUrl"),
-        "apiKey": text("apiKey"),
-        "selectedModel": text("selectedModel"),
+        "apiKey": text("opencodeApiKey"),
+        "selectedModel": text("opencodeModel"),
         "thinkingEnabled": ia.get("thinkingEnabled").and_then(Value::as_bool) != Some(false),
         "thinkingLevel": ia.get("thinkingLevel").and_then(Value::as_str).unwrap_or("medium"),
     })
 }
 
 /// Publication payload of the published boards of a library.
+/// The theme the publication opens with: one of the app's themes, else dark.
+fn published_theme(theme: &str) -> &'static str {
+    match theme {
+        "light" => "light",
+        "cyberpunk" => "cyberpunk",
+        _ => "dark",
+    }
+}
+
 fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value, String> {
     let library = crate::library_catalog::catalog_library(app, library_id)
         .ok_or_else(|| "No hay una biblioteca activa para publicar.".to_string())?;
@@ -136,7 +144,7 @@ fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value
     Ok(json!({
         "libraryId": library_id,
         "vaultPath": library.path,
-        "theme": if theme == "light" { "light" } else { "dark" },
+        "theme": published_theme(theme),
         "maxClients": preferences["maxClients"],
         "port": preferences["port"],
         "aiPreferences": ai_preferences(&config),
@@ -222,5 +230,13 @@ mod tests {
             "parentTaskName": "", "order": 1.0,
         });
         assert!(serde_json::from_value::<crate::task_manager_publication::PublishedTask>(task).is_ok());
+    }
+
+    #[test]
+    fn the_publication_opens_with_one_of_the_app_themes() {
+        assert_eq!(super::published_theme("light"), "light");
+        assert_eq!(super::published_theme("cyberpunk"), "cyberpunk");
+        assert_eq!(super::published_theme("dark"), "dark");
+        assert_eq!(super::published_theme("neon"), "dark");
     }
 }

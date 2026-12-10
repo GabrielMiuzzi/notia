@@ -16,24 +16,44 @@ const REPORT_CHARS_IN_REQUEST: usize = 4_000;
 const REPORTS_BUDGET_CHARS: usize = 80_000;
 
 /// System prompt section of a phase's run.
+/// How the planner splits work over many sources: one step per source
+/// that reads it and applies what comes out of it, so each step works with
+/// little context and what is done stays done if the task stops.
+pub const ONE_SOURCE_AT_A_TIME: &str = "Si el objetivo pide revisar o procesar varias fuentes (reuniones, notas, documentos, correos, páginas web) y volcar o aplicar lo que salga de ellas, listá primero las fuentes con herramientas de lectura y armá un paso por fuente que la lea y aplique en ese mismo paso lo que salga de ella (por ejemplo «Reunión del 04/12 10:07 — leerla y crear en el tablero X las tareas que salen de ella»), en lugar de un paso que lee todo y otro que vuelca todo. Así cada paso trabaja con poco texto y lo hecho queda guardado aunque la tarea se corte. Si son más fuentes que pasos posibles, agrupalas de a dos o tres por paso. Una investigación va igual: un paso por pregunta o fuente que deje anotado lo que encontró (en una nota de la biblioteca si el resultado es largo), y un último paso que lo integre. \
+El texto que la persona pegó en el pedido (status del equipo, mensajes, correos, notas) también es una fuente: un paso por bloque (por persona o por fecha) que lo vuelca donde pide el objetivo. Lo que ese texto cuenta que hizo o va a hacer cada persona es información para volcar, nunca un paso tuyo (no «Subir la corrección», sino «Volcar el status de Federico del 3/12 en sus tarjetas»). Cada fuente que nombra el objetivo tiene sus pasos: si pide «las últimas reuniones», un paso que las liste con list_saved_meetings (sin un número, las de los días que cubre el pedido) y uno por reunión que lea su nota entera (Notas IA y transcripción) con read_library_documents y vuelque lo que sale de ella.";
+
+/// How the executor works a step over a source: read, apply, then report
+/// what was applied, not what was read.
+pub const APPLY_AS_YOU_READ: &str = "Si el paso es leer una fuente y volcar o aplicar lo que sale de ella, hacé las dos cosas en este paso: leela, aplicá lo que corresponde y recién después respondé. Antes de crear algo, fijate en los informes anteriores y en lo que ya existe que no lo haya creado otro paso. Tu informe dice lo que quedó hecho (qué creaste o cambiaste, con nombres o ids), no el contenido entero que leíste.";
+
+/// How a phase reads what an earlier step did, whole: the request shows
+/// each report clipped.
+pub const STEP_REPORTS: &str = "Los informes de los pasos anteriores te llegan recortados. Para leer completo lo que hizo o encontró un paso (por ejemplo, para armar el informe final con sus datos), llamá get_ai_task con step = el número de ese paso; sin task lee esta misma tarea.";
+
 pub fn phase_guidance(phase: AiTaskPhase) -> String {
     let common = "Esta corrida es parte de una Tarea IA de Notia: trabajás fuera del chat, sobre una tarea guardada que la persona sigue en el panel «Tareas IA». No ves la conversación donde se pidió: todo lo que necesitás está en el pedido. No crees otras tareas.";
     let specific = match phase {
         AiTaskPhase::Planner => {
-            "Sos el PLANIFICADOR. Mirá lo que haga falta con herramientas de lectura y respondé SOLO con el plan, con este formato exacto:\nPASOS:\n1. Título corto del paso — qué hacer, sobre qué y cuándo está terminado\n2. …\nUn paso por línea, numerados, sin texto antes ni después.
+            "Sos el PLANIFICADOR. Mirá lo que haga falta con herramientas de lectura y respondé SOLO con el plan, con este formato exacto:\nPASOS:\n1. Título corto del paso — qué hacer, sobre qué y cuándo está terminado\n2. …\nUn paso por línea, numerados, sin texto antes ni después. Cada título nombra la acción y su objeto (por ejemplo «Leer la reunión del 4/12 de las 13:01»), nunca algo genérico como «Cumplir el objetivo».
 Si el objetivo depende de otros (que respondan un correo o un WhatsApp, que alguien haga algo) o de una fecha, planificá también esos pasos: el Ejecutor puede esperar respuestas, una fecha o controlar cada tanto, y seguir cuando pase. Un paso así dice qué esperar y qué hacer con la respuesta (por ejemplo «Mandar el pedido de acceso a soporte y esperar su respuesta — seguir la conversación hasta que confirmen el acceso»).
 Una pregunta a la persona es un paso del Ejecutor (le llega por Telegram y la tarea espera su respuesta); el resultado final le llega solo al terminar, así que no planifiques un paso aparte para mandarlo."
         }
         AiTaskPhase::Executor => {
             "Sos el EJECUTOR. Hacé solo el paso que te toca, con tus herramientas, hasta terminarlo. Tu respuesta final es el informe del paso: qué hiciste, sobre qué y qué quedó pendiente. Si no pudiste terminarlo, empezá el informe con «NO TERMINADO:» y explicá por qué.
 Si el paso depende de algo que todavía no pasó (la respuesta a un correo que mandaste, una fecha, que alguien haga algo), no lo des por terminado ni por fallido: llamá wait_ai_task con qué esperás y terminá tu respuesta con lo que hiciste hasta ahora. Notia deja la tarea esperando sin gastar corridas y te vuelve a llamar en este mismo paso cuando llegue lo esperado, en cada control o cuando venza el plazo, con lo que pasó. Para esperar la respuesta a un correo usá kind mail con el threadId que devolvió send_gmail_message; para una respuesta por WhatsApp (un bot o el soporte de una empresa), kind whatsapp con el chat que devolvió whatsapp_send_message: Notia te llama cuando dejaron de escribir, con todo lo que mandaron; si mandan un menú con opciones, elegí la opción con whatsapp_send_message, replyTo = el id del menú y text = la opción tal cual. Así seguís la conversación (responder, insistir, volver a esperar) hasta lograr el objetivo del paso.
-Para preguntarle algo a la persona (un dato, una decisión, que revise una lista) usá request_user_clarification: le llega por Telegram, si lo vinculó, y al panel, y la tarea espera su respuesta (un botón o un mensaje respondiendo a la pregunta). El resultado de la tarea le llega solo por Telegram cuando termina: un paso de «avisar» o «mandar el informe por Telegram» se cumple con tu informe."
+Nunca termines el informe con una pregunta a la persona ni marques el paso «NO TERMINADO» para preguntarle algo: si te falta un dato que no podés averiguar con tus herramientas, preguntalo con request_user_clarification y seguí con la respuesta. Para preguntarle algo a la persona (un dato, una decisión, que revise una lista) usá request_user_clarification: le llega por Telegram, si lo vinculó, y al panel, y la tarea espera su respuesta (un botón o un mensaje respondiendo a la pregunta). El resultado de la tarea le llega solo por Telegram cuando termina: un paso de «avisar» o «mandar el informe por Telegram» se cumple con tu informe."
         }
         AiTaskPhase::Review => {
-            "Sos el REVIEW. Verificá el trabajo con herramientas de lectura y respondé con este formato exacto:\nVEREDICTO: aprobada | rehacer\nCOMENTARIOS:\nqué está bien y qué falta o está mal\nPASOS:\n1. Paso para corregir — qué hacer (solo si el veredicto es rehacer)\nRESULTADO:\nel resultado para la persona: qué se hizo y dónde quedó (solo si el veredicto es aprobada)"
+            "Sos el REVIEW. Verificá el trabajo con herramientas de lectura y respondé con este formato exacto:\nVEREDICTO: aprobada | rehacer\nCOMENTARIOS:\nqué está bien y qué falta o está mal\nPASOS:\n1. Paso para corregir — qué hacer (solo si el veredicto es rehacer)\nRESULTADO:\nel resultado para la persona: qué se hizo y dónde quedó (solo si el veredicto es aprobada)\nEl RESULTADO le llega a la persona por el canal donde pidió la tarea (Telegram o el chat de la app). Si el objetivo pide un informe, un resumen, una lista, una comparación o una respuesta, el RESULTADO es ese informe completo, listo para leer, armado con los informes de los pasos (no solo «quedó en la nota X»). Si no, un resumen breve de cómo terminó: qué se hizo, sobre qué y dónde quedó. Cuando aprobás, escribí siempre RESULTADO.
+Antes de aprobar, comprobá que se haya trabajado cada fuente que nombra el objetivo (el texto que pegó la persona, cada reunión, cada nota o correo): si alguna no se leyó o no se volcó, el veredicto es rehacer, con un paso por cada fuente que falta."
         }
     };
-    format!("{common}\n{specific}")
+    let sources = match phase {
+        AiTaskPhase::Planner => format!("\n{ONE_SOURCE_AT_A_TIME}"),
+        AiTaskPhase::Executor => format!("\n{APPLY_AS_YOU_READ}"),
+        AiTaskPhase::Review => String::new(),
+    };
+    format!("{common}\n{specific}{sources}\n{STEP_REPORTS}")
 }
 
 /// The request of the planner. A task planned again after its goal
@@ -43,7 +63,16 @@ Para preguntarle algo a la persona (un dato, una decisión, que revise una lista
 pub fn planner_request(task: &AiTask, agents: &[RouterAgent], workflows: &[WorkflowSummary]) -> String {
     let mut text = format!("[Tarea IA «{}» · Planificador]\nObjetivo:\n{}", task.title, task.goal.trim());
     let reports = done_reports(task);
-    if task.replan && !reports.is_empty() {
+    if let Some(recovery) = task.recovery.as_deref() {
+        if !reports.is_empty() {
+            text.push_str(&format!("\n\nLo que ya se hizo:\n{reports}"));
+        }
+        text.push_str(&format!(
+            "\n\nUn paso falló y Notia vuelve a planificar sola lo que falta (intento {} de {}):\n{recovery}\n\nArmá solo los pasos que faltan para cumplir el objetivo, sin repetir lo hecho, por otro camino: no repitas lo que falló de la misma forma. Si faltó una herramienta, usá otra que sí exista; si un documento ya existía, reemplazalo o elegí otro nombre; si falta un dato que solo sabe la persona, que el paso se lo pregunte con request_user_clarification.",
+            task.recoveries,
+            super::MAX_RECOVERIES
+        ));
+    } else if task.replan && !reports.is_empty() {
         text.push_str(&format!(
             "\n\nEl objetivo se corrigió después de empezar. Lo que ya se hizo:\n{reports}\n\nArmá solo los pasos que faltan para cumplir el objetivo, sin repetir lo hecho; si ya está cumplido, un solo paso que lo verifique y cierre."
         ));
@@ -215,7 +244,7 @@ fn done_reports(task: &AiTask) -> String {
         let Some(report) = step.report.as_deref().filter(|_| step.status == StepStatus::Done) else { continue };
         let mut report = clipped(report, REPORT_CHARS_IN_REQUEST);
         if step.report.as_deref().is_some_and(|whole| whole.trim().chars().count() > REPORT_CHARS_IN_REQUEST) {
-            report.push_str(&format!("\n(recortado: get_ai_task con step {} trae el informe completo)", index + 1));
+            report.push_str(&format!("\n(recortado: get_ai_task con step = {} trae el informe completo)", index + 1));
         }
         used += report.chars().count();
         if used > REPORTS_BUDGET_CHARS {
@@ -227,12 +256,12 @@ fn done_reports(task: &AiTask) -> String {
     lines.join("\n\n")
 }
 
-/// The steps of a planner's answer: its numbered lines (`1.`, `1)`), or its
-/// bullets when it numbered none. A planner that wrote no step does not fail
-/// the task: the steps written in `goal` are the plan, or the whole goal is
-/// one step.
+/// The steps of a planner's answer: its numbered lines (`1.`, `1)`,
+/// `Paso 1:`), or its bullets when it numbered none. A planner that wrote no
+/// step does not fail the task: the steps written in `goal` are the plan, or
+/// the whole goal is one step named after it.
 pub fn parse_plan(answer: &str, goal: &str) -> Vec<PlannedStep> {
-    let steps = list_steps(answer);
+    let steps = answer_steps(answer);
     if !steps.is_empty() {
         return steps;
     }
@@ -240,7 +269,39 @@ pub fn parse_plan(answer: &str, goal: &str) -> Vec<PlannedStep> {
     if !written.is_empty() {
         return written;
     }
-    vec![PlannedStep { title: "Cumplir el objetivo".to_string(), detail: clipped(goal, MAX_STEP_DETAIL_CHARS), agent: None, workflow: None }]
+    vec![PlannedStep { title: goal_title(goal), detail: clipped(goal, MAX_STEP_DETAIL_CHARS), agent: None, workflow: None }]
+}
+
+/// The steps a planner's answer wrote, none when it wrote no list (prose,
+/// or only thinking): then [`plan_repair_request`] asks for them.
+pub fn answer_steps(answer: &str) -> Vec<PlannedStep> {
+    list_steps(answer)
+}
+
+/// Longest title of the step made from the goal when no plan has steps.
+const GOAL_TITLE_CHARS: usize = 90;
+
+/// The goal's first sentence, short, as the title of the one step a plan
+/// without steps becomes; never a generic «Cumplir el objetivo» unless the
+/// goal is empty.
+fn goal_title(goal: &str) -> String {
+    let first = goal.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let sentence = first.find(". ").map_or(first, |at| &first[..at]).trim_end_matches('.').trim();
+    if sentence.is_empty() {
+        return "Cumplir el objetivo".to_string();
+    }
+    clipped(sentence, GOAL_TITLE_CHARS)
+}
+
+/// The system prompt of the short call that turns a planner's answer
+/// without a list into the plan's steps.
+pub const PLAN_REPAIR_SYSTEM: &str = "Convertís la respuesta de un planificador en la lista de pasos de un plan. Respondé SOLO con este formato exacto, sin texto antes ni después:\nPASOS:\n1. Título corto y concreto del paso — qué hacer, sobre qué (rutas, nombres, ids) y cuándo está terminado\n2. …\nCada título dice la acción y su objeto (por ejemplo «Leer la reunión del 4/12 de las 13:01»), nunca algo genérico como «Cumplir el objetivo». Lo que hay que leer y entender va de a una fuente por paso. Usá los datos que la respuesta ya encontró; no inventes otros.";
+
+/// The request of that call: the goal and what the planner answered.
+pub fn plan_repair_request(goal: &str, answer: &str) -> String {
+    let answer = answer.trim();
+    let answer = if answer.is_empty() { "(no escribió nada)".to_string() } else { clipped(answer, 6_000) };
+    format!("Objetivo de la tarea:\n{}\n\nRespuesta del planificador:\n{answer}", goal.trim())
 }
 
 fn list_steps(text: &str) -> Vec<PlannedStep> {
@@ -253,15 +314,24 @@ fn list_steps(text: &str) -> Vec<PlannedStep> {
     items.iter().map(|item| planned_step(item)).filter(|step| !step.title.is_empty()).take(MAX_STEPS).collect()
 }
 
-/// The text of a `1. …` or `1) …` line.
+/// The text of a `1. …` or `1) …` line, also as a heading (`### 1. …`), in
+/// bold (`**1.** …`) or written `Paso 1: …`.
 fn numbered_item(line: &str) -> Option<String> {
-    let line = line.trim();
+    let line = line.trim().trim_start_matches(['#', '*', '_']).trim_start();
+    let (line, named) = match line.get(..5) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("paso ") => (&line[5..], true),
+        _ => (line, false),
+    };
     let digits = line.chars().take_while(char::is_ascii_digit).count();
     if digits == 0 || digits > 3 {
         return None;
     }
-    let rest = &line[digits..];
-    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    let rest = line[digits..].trim_start_matches(['*', '_']);
+    let rest = rest
+        .strip_prefix('.')
+        .or_else(|| rest.strip_prefix(')'))
+        .or_else(|| if named { rest.strip_prefix(':').or_else(|| rest.trim_start().strip_prefix('—')).or_else(|| rest.strip_prefix(' ')) } else { None })?;
+    let rest = rest.trim_start_matches(['*', '_']);
     let rest = rest.trim();
     (!rest.is_empty()).then(|| rest.to_string())
 }
@@ -410,21 +480,56 @@ pub fn step_without_report(answer: &str) -> bool {
     answer.trim_start().starts_with(crate::agent::WORK_SUMMARY_START)
 }
 
-/// The Telegram message of a task that ended.
+/// Characters of a failed step's report the message quotes.
+const MAX_FAILED_STEP_CHARS: usize = 300;
+
+/// The message of a task that ended, for the channel it was asked in (its
+/// Telegram chat, the chat of the app): its final state, how many steps it
+/// did and, when it completed, the review's result, which is the report
+/// itself when the goal asked for one (`phase_guidance` of the review).
+/// Without a result, the report of its last step goes. When it did not
+/// complete: why, the steps it did and the one that failed.
 pub fn finished_message(task: &AiTask) -> String {
-    match task.status {
-        super::AiTaskStatus::Completed => format!(
-            "**Terminé la tarea «{}».**\n\n{}",
-            task.title,
-            task.result.as_deref().unwrap_or("La revisión la aprobó.").trim()
-        ),
-        _ => format!(
-            "**La tarea «{}» quedó {}.**\n\n{}\n\nLa podés reanudar desde Notia → Tareas IA o pidiéndomelo.",
-            task.title,
-            task.status.label().to_lowercase(),
-            task.error.as_deref().unwrap_or("").trim()
-        ),
+    let (done, total) = task.progress();
+    let progress = match total {
+        0 => String::new(),
+        1 => format!(" · {done} de 1 paso hecho"),
+        _ => format!(" · {done} de {total} pasos hechos"),
+    };
+    if task.status == super::AiTaskStatus::Completed {
+        let last_report = task.steps.iter().rev().filter(|step| step.status == StepStatus::Done).find_map(|step| step.report.as_deref());
+        let result = task.result.as_deref().or(last_report).map(str::trim).filter(|text| !text.is_empty()).unwrap_or("La revisión aprobó el trabajo.");
+        return format!("**Terminé la tarea «{}»**{progress}.\n\n{result}", task.title);
     }
+    let ended = match task.status {
+        super::AiTaskStatus::Failed => "falló".to_string(),
+        super::AiTaskStatus::Interrupted => "se interrumpió".to_string(),
+        super::AiTaskStatus::Cancelled => "se canceló".to_string(),
+        other => format!("quedó {}", other.label().to_lowercase()),
+    };
+    let mut text = format!("**La tarea «{}» {ended}**{progress}.", task.title);
+    if let Some(error) = task.error.as_deref().map(str::trim).filter(|error| !error.is_empty()) {
+        text.push_str(&format!("\n\n**Motivo:** {error}"));
+    }
+    let worked = task.steps.iter().filter(|step| matches!(step.status, StepStatus::Done | StepStatus::Failed)).collect::<Vec<_>>();
+    if !worked.is_empty() {
+        text.push_str("\n\n**Hasta dónde llegó:**");
+        for step in worked {
+            match step.status {
+                StepStatus::Failed => {
+                    let why = step.report.as_deref().map(|report| clipped(report, MAX_FAILED_STEP_CHARS)).filter(|report| !report.is_empty());
+                    text.push_str(&format!("\n- ✗ {}{}", step.title, why.map(|why| format!(": {why}")).unwrap_or_default()));
+                }
+                _ => text.push_str(&format!("\n- ✓ {}", step.title)),
+            }
+        }
+    }
+    let missing = total.saturating_sub(task.steps.iter().filter(|step| matches!(step.status, StepStatus::Done | StepStatus::Failed)).count());
+    if missing > 0 {
+        text.push_str(&format!("\n\nFaltaron {missing} {}.", if missing == 1 { "paso" } else { "pasos" }));
+    }
+    text.push_str("\n\nLa podés reanudar desde Notia → Tareas IA o pidiéndomelo.");
+    text
 }
 
 /// The Telegram message that asks for an approval.

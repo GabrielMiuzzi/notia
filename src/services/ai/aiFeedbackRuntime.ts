@@ -42,7 +42,7 @@ function classifyAiFeedbackError(error: unknown): AiFeedbackErrorKind {
   if (isAiCancellation(error)) return 'cancelled'
   if (code === 'timeout' || /\b(?:timeout|timed out|tiempo de espera|demasiado tiempo)\b/.test(normalized)) return 'timeout'
   if (code === 'web-search-limit' || /busqueda web.*bloquead|consulta.*no es publica|no es publica y segura/.test(normalized)) return 'search-blocked'
-  if (code === 'provider-unavailable' || /proveedor.*(?:no esta|no está).*disponible|no se pudo conectar|ollama.*(?:no esta|no está)/.test(normalized)) return 'provider-unavailable'
+  if (code === 'provider-unavailable' || /proveedor.*(?:no esta|no está).*disponible|no se pudo conectar/.test(normalized)) return 'provider-unavailable'
   if (/\b(?:sin evidencia|evidencia insuficiente|no pude verificar|no devolvio fuentes|no devolvió fuentes|no se encontraron fuentes|no hay fuentes|no hay evidencia|no presentare resultados|no presentaré resultados)\b/.test(normalized)) return 'no-evidence'
   if (code === 'not-found' || code === 'resource-not-found' || /\b(?:no hay datos|no se encontraron datos|no encontre datos|no encontré datos|sin datos|not found)\b/.test(normalized)) return 'no-data'
   if (/\b(?:unauthorized|no tenes autorizacion|no tenés autorización|no esta autorizado|no está autorizado)\b/.test(normalized)) return 'unauthorized'

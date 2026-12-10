@@ -43,6 +43,10 @@ pub enum TurnMode {
     /// «Pedirle a la IA» in the workflow editor: about the workflow on
     /// screen; nothing is saved or remembered.
     Workflow,
+    /// The Owner's assistant of a public space's wiki: one chat per space,
+    /// kept by the wiki, over that wiki's pages only and without the
+    /// agent's memory.
+    Wiki,
 }
 
 /// Context files the chat composer has selected.
@@ -274,7 +278,7 @@ pub fn turn_prompt(mode: TurnMode, message: &str, context: Option<&str>) -> Stri
             message,
         ]
         .join("\n"),
-        TurnMode::AiTask | TurnMode::Workflow => match context {
+        TurnMode::AiTask | TurnMode::Workflow | TurnMode::Wiki => match context {
             Some(context) => format!("{context}\n\nMENSAJE DE LA PERSONA:\n{message}"),
             None => message.to_string(),
         },
@@ -351,6 +355,8 @@ pub fn scope_of(label: &str) -> BackendScope {
         BackendScope::Graph
     } else if label.contains("document") {
         BackendScope::Document
+    } else if label == "wiki" {
+        BackendScope::Wiki
     } else {
         BackendScope::Library
     }
@@ -374,6 +380,7 @@ pub fn turn_route(mode: TurnMode, scope_label: &str, view: Option<&str>) -> (Bac
         TurnMode::Meeting => (BackendChannel::Meeting, BackendScope::Library, PersistencePolicy::EphemeralNoMemory),
         TurnMode::Published => (BackendChannel::Published, BackendScope::TaskManager, PersistencePolicy::PublishedNoMemory),
         TurnMode::AiTask | TurnMode::Workflow => (BackendChannel::App, BackendScope::Library, PersistencePolicy::EphemeralNoMemory),
+        TurnMode::Wiki => (BackendChannel::App, BackendScope::Wiki, PersistencePolicy::EphemeralNoMemory),
         TurnMode::Chat => {
             let scope = scope_of(scope_label);
             // A library chat opened over Meeting talks on the Meeting channel.
@@ -835,6 +842,10 @@ Respondé corto."));
         assert_eq!(turn_route(TurnMode::Chat, "library", Some("meeting")).0, BackendChannel::Meeting);
         assert_eq!(turn_route(TurnMode::Chat, "document", Some("meeting")).0, BackendChannel::App);
         assert_eq!(turn_route(TurnMode::Published, "", None).2, PersistencePolicy::PublishedNoMemory);
+        // The wiki's chat: the app's channel, its own scope, no agent memory.
+        assert_eq!(turn_route(TurnMode::Wiki, "wiki", None), (BackendChannel::App, BackendScope::Wiki, PersistencePolicy::EphemeralNoMemory));
+        assert_eq!(scope_of("wiki"), BackendScope::Wiki);
+        assert!(turn_prompt(TurnMode::Wiki, "¿qué falta?", Some("wiki «W»")).starts_with("wiki «W»"));
         let input = WorkspaceInput {
             snapshot_version: 1,
             view: "editor".into(),

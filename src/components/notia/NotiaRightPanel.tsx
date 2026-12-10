@@ -77,6 +77,10 @@ function NotiaRightPanelComponent({
   const handleToggleRightPanel = useNotiaAction('toggleRightChatPanel')
   const isRightChatPanelOpen = useAppSelector(selectIsRightChatPanelOpen)
   const isRightPanelChatMounted = useAppSelector(selectIsRightPanelChatMounted)
+  // Once open, the task chat is kept while the panel stays open; closing the panel ends it.
+  const [keepAiTaskChat, setKeepAiTaskChat] = useState(false)
+  const keepsAiTaskChat = isRightChatPanelOpen && (isAiTasksContext || keepAiTaskChat)
+  if (keepsAiTaskChat !== keepAiTaskChat) setKeepAiTaskChat(keepsAiTaskChat)
   const activeLibrary = useAppSelector(selectActiveLibrary)
   const activeMarkdownSource = useAppSelector(selectActiveMarkdownSource)
   const aiPreferences = useAppSelector(selectAiSettings, shallowEqual)
@@ -187,13 +191,7 @@ function NotiaRightPanelComponent({
               library={activeLibrary}
               onLibraryChanged={handleChatWorkspaceTreeChanged}
             />
-          ) : isAiTasksContext ? (
-            <AiTaskEphemeralChat
-              aiPreferences={aiPreferences}
-              library={activeLibrary}
-              onClose={handleToggleRightPanel}
-            />
-          ) : isWorkflowsContext ? (
+          ) : isAiTasksContext ? null : isWorkflowsContext ? (
             <WorkflowEphemeralChat
               aiPreferences={aiPreferences}
               library={activeLibrary}
@@ -241,6 +239,15 @@ function NotiaRightPanelComponent({
             </div>
           </main>
         )
+      ) : null}
+      {/* The task chat stays mounted on other tabs, hidden, so its turn keeps running. */}
+      {isRightChatPanelOpen && isRightPanelChatMounted && (isAiTasksContext || keepAiTaskChat) ? (
+        <AiTaskEphemeralChat
+          aiPreferences={aiPreferences}
+          library={activeLibrary}
+          onClose={handleToggleRightPanel}
+          hidden={!isAiTasksContext}
+        />
       ) : null}
     </aside>
   )

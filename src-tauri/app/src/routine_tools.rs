@@ -386,12 +386,21 @@ fn read_tool(
             let position = |task_id: &str, routine_id: &str| {
                 dashboard.tasks.iter().filter(|task| task.routine_id == routine_id).position(|task| task.id == task_id).map(|index| index + 1)
             };
+            let due_today = tasks_on(&data, today, None).into_iter().map(|task| task.id.clone()).collect::<std::collections::HashSet<_>>();
+            // Whether each task is marked today, is still due or does not
+            // apply today: what a reminder needs without deducing it.
+            let today_state = |task_id: &str| match (due_today.contains(task_id), data.is_completed(task_id, today)) {
+                (_, true) => "done",
+                (true, false) => "pending",
+                (false, false) => "off",
+            };
             let pending_today = tasks_on(&data, today, None)
                 .into_iter()
                 .filter(|task| !data.is_completed(&task.id, today))
                 .map(|task| json!({ "id": task.id, "name": task.name, "routine": routine_name(&task.routine_id), "order": position(&task.id, &task.routine_id) }))
                 .collect::<Vec<_>>();
-            let include_deleted = arguments.get("includeDeleted").and_then(Value::as_bool).unwrap_or(false);
+            // The recently deleted tasks always come (at most 20), so a
+            // review can tell which ones went without asking again.
             let deleted = deleted_tasks(connection, owner)?;
             Ok(json!({
                 "today": dashboard.today,
@@ -403,6 +412,7 @@ fn read_tool(
                     "order": position(&task.id, &task.routine_id),
                     "category": task.category, "days": task.days_label, "notes": task.notes,
                     "status": if task.paused { "paused" } else { "active" }, "streak": task.streak,
+                    "today": today_state(&task.id),
                 })).collect::<Vec<_>>(),
                 "todayProgress": {
                     "done": dashboard.nav.today_done, "total": dashboard.nav.today_total,
@@ -427,7 +437,7 @@ fn read_tool(
                     "category": axis.category, "current": axis.current, "previousMonth": axis.previous, "goal": axis.goal,
                 })).collect::<Vec<_>>(),
                 "lifeWheelAverage": dashboard.wheel.average,
-                "deletedTasks": if include_deleted { json!(deleted) } else { Value::Null },
+                "deletedTasks": deleted,
                 "deletedTaskCount": deleted.len(),
             }))
         }
@@ -646,11 +656,10 @@ mod tests {
             today,
         )
         .expect("dashboard");
-        // The deleted tasks come only when asked for.
-        assert!(dashboard["deletedTasks"].is_null());
+        // The deleted tasks always come, with their names.
         assert_eq!(dashboard["deletedTaskCount"], 1);
-        let dashboard = read_tool(&connection, OWNER, "get_routine_dashboard", &json!({ "includeDeleted": true }), today).expect("dashboard");
         assert_eq!(dashboard["deletedTasks"][0]["name"], "Leer");
+        assert!(dashboard["tasks"].as_array().is_some_and(|tasks| tasks.iter().all(|task| ["done", "pending", "off"].contains(&task["today"].as_str().unwrap_or_default()))));
         assert!(dashboard["weeksOfMonth"]
             .as_array()
             .is_some_and(|weeks| !weeks.is_empty()));

@@ -254,7 +254,7 @@ fn unavailable() -> BackendError {
 fn ai_key_state(config: Option<&Value>) -> &'static str {
     match config.and_then(|config| config.get("ia")) {
         None => "sin-ia",
-        Some(ai) => match ai.get("apiKey").and_then(Value::as_str).map(str::trim) {
+        Some(ai) => match ai.get("opencodeApiKey").and_then(Value::as_str).map(str::trim) {
             Some(key) if !key.is_empty() => "con-clave",
             _ => "sin-clave",
         },

@@ -14,17 +14,25 @@ interface AiTaskEphemeralChatProps {
   aiPreferences: AiPreferences
   library: NotiaLibrary | null
   onClose: () => void
+  /** Oculto mientras la persona está en otra pestaña: sigue montado y su turno sigue corriendo. */
+  hidden?: boolean
 }
 
 /**
  * El chat lateral de Tareas IA: habla de la tarea abierta y de la parte del
- * flujo que tocó la persona. No se guarda: cambiar de tarea lo empieza de nuevo.
+ * flujo que tocó la persona. No se guarda en disco: abrir otra tarea lo
+ * empieza de nuevo. Cambiar de pestaña o cerrar la tarea no lo corta: sigue
+ * con la última tarea abierta y su turno sigue corriendo.
  */
-export function AiTaskEphemeralChat({ aiPreferences, library, onClose }: AiTaskEphemeralChatProps) {
+export function AiTaskEphemeralChat({ aiPreferences, library, onClose, hidden = false }: AiTaskEphemeralChatProps) {
   const focus = useSyncExternalStore(subscribeAiTaskChatFocus, getAiTaskChatFocus, getAiTaskChatFocus)
-  const usable = focus && library && focus.libraryId === library.id ? focus : null
+  const current = focus && library && focus.libraryId === library.id ? focus : null
+  // The last task stays when the view lets go of it (another tab, a reload).
+  const [kept, setKept] = useState<AiTaskChatFocus | null>(current)
+  if (current && current !== kept) setKept(current)
+  const usable = current ?? (kept && library && kept.libraryId === library.id ? kept : null)
   return (
-    <main className="notia-main notia-chat-view">
+    <main className="notia-main notia-chat-view" hidden={hidden} style={hidden ? { display: 'none' } : undefined}>
       <section className="notia-chat-shell">
         <div className="notia-chat-layout">
           <section className="notia-chat-main">
@@ -47,6 +55,7 @@ function ChatConversation({ aiPreferences, library, focus, onClose }: ChatConver
   const [messages, setMessages] = useState<StoredChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [streamingMessage, setStreamingMessage] = useState('')
+  const [streamingThinking, setStreamingThinking] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -54,12 +63,12 @@ function ChatConversation({ aiPreferences, library, focus, onClose }: ChatConver
   const prompts = useAgentTurnPrompts(() => setStreamingMessage(''))
   const { awaitingClarification } = prompts
 
-  // Closing the panel or changing task ends the turn: the chat is not kept.
+  // Closing the panel or opening another task ends the turn: the chat is not kept.
   useEffect(() => () => abortControllerRef.current?.abort(), [])
   useEffect(() => {
     const thread = threadRef.current
     if (thread) thread.scrollTop = thread.scrollHeight
-  }, [messages, streamingMessage, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
+  }, [messages, streamingMessage, streamingThinking, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
 
   const submit = async () => {
     const prompt = draft.trim()
@@ -76,6 +85,7 @@ function ChatConversation({ aiPreferences, library, focus, onClose }: ChatConver
     setMessages((current) => [...current, { role: 'user', content: prompt }])
     setDraft('')
     setStreamingMessage('')
+    setStreamingThinking('')
     setError(null)
     setIsSubmitting(true)
     try {
@@ -88,6 +98,7 @@ function ChatConversation({ aiPreferences, library, focus, onClose }: ChatConver
         previousMessages,
         signal: controller.signal,
         onMessageDelta: (delta) => setStreamingMessage((current) => current + delta),
+        onThinkingDelta: (delta) => setStreamingThinking((current) => current + delta),
         prompts: prompts.handlers,
       })
       setMessages((current) => [...current, { role: 'assistant', content: answer }])
@@ -96,6 +107,7 @@ function ChatConversation({ aiPreferences, library, focus, onClose }: ChatConver
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null
       setStreamingMessage('')
+      setStreamingThinking('')
       setIsSubmitting(false)
     }
   }
@@ -146,7 +158,7 @@ function ChatConversation({ aiPreferences, library, focus, onClose }: ChatConver
           aiAvailabilityMessage={null}
           selectedChatFilePath={null}
           showHistoryPanel={false}
-          streamingThinking=""
+          streamingThinking={streamingThinking}
           streamingAssistantMessage={streamingMessage}
           {...prompts.threadProps}
           threadRef={threadRef}

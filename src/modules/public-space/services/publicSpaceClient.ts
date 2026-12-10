@@ -1,3 +1,5 @@
+import type { StoredChatMessage } from '../../../services/chat/chatDocumentStorage'
+
 /** What the public site reads from its Notia server (`/api/*`). The server
  * decides what is published, builds the index and writes each page. The
  * Owner, signed in from the computer that runs Notia, also edits the space
@@ -12,6 +14,8 @@ export interface PublicNavEntry {
   draft?: boolean
   /** Owner only: the folder the entry stands for, where pages are added. */
   folder?: string | null
+  /** Owner only: the note behind the entry, the one dragged to move it. */
+  path?: string | null
 }
 
 export interface PublicNavGroup {
@@ -192,8 +196,47 @@ export function createOwnerEntry(kind: OwnerEntryKind, folder: string, title: st
   return send('/api/owner/create', { kind, folder, title, after }, 'No se pudo crear.')
 }
 
-export function deleteOwnerPage(path: string): Promise<{ ok: boolean }> {
+/** Where the Owner dropped a page in the index: next to another page, before
+ * a folder or at the end of one. The server moves it there and sets the
+ * reading order. */
+export type PageMove =
+  | { path: string; placement: 'before' | 'after'; page: string }
+  | { path: string; placement: 'before' | 'inside'; folder: string }
+
+/** Resolves with where the page is now (it changes when its folder does). */
+export function moveOwnerPage(move: PageMove): Promise<CreatedEntry> {
+  return send('/api/owner/move', move, 'No se pudo mover la página.')
+}
+
+/** What went from the index, and the page to show instead (`null` when none is left). */
+export interface DeletedEntry {
+  ok: boolean
+  url: string | null
+}
+
+export function deleteOwnerPage(path: string): Promise<DeletedEntry> {
   return send('/api/owner/delete', { path }, 'No se pudo eliminar la página.')
+}
+
+/** A folder of the space with all it holds; `pages` is how many went. */
+export function deleteOwnerFolder(folder: string): Promise<DeletedEntry & { pages: number }> {
+  return send('/api/owner/delete-folder', { folder }, 'No se pudo eliminar la carpeta.')
+}
+
+/** The Owner's AI chat of the wiki, as the server keeps it. */
+export interface WikiChatHistory {
+  messages: StoredChatMessage[]
+  /** A turn of this wiki runs now (in another tab, for example). */
+  running?: boolean
+}
+
+export function readWikiChat(signal?: AbortSignal): Promise<WikiChatHistory> {
+  return read<WikiChatHistory>('/api/owner/assistant', signal)
+}
+
+/** Starts a new conversation: the server forgets the previous one. */
+export function clearWikiChat(): Promise<WikiChatHistory> {
+  return send('/api/owner/assistant/clear', {}, 'No se pudo empezar un chat nuevo.')
 }
 
 /** A command of the editor (its blocks and page links), through the site. */

@@ -44,7 +44,33 @@ pub struct ScheduledActionPrompt {
     /// changed since then instead of sweeping everything again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_run: Option<String>,
+    /// What the other actions sent today («09:00 «Saludo»: …»), oldest
+    /// first, so a review does not repeat a notice another one gave.
+    #[serde(default)]
+    pub sent_today: Vec<String>,
 }
+
+/// Messages the other actions sent today (`runs` oldest first, finished
+/// today), as «HH:MM «acción»: texto»; silent runs are skipped.
+pub fn sent_today(runs: &[AiActionRun], action_id: Option<&str>, zone: &jiff::tz::TimeZone) -> Vec<String> {
+    let mut sent = runs
+        .iter()
+        .filter(|run| run.status == RunStatus::Success && (action_id.is_none() || run.action_id.as_deref() != action_id))
+        .filter_map(|run| {
+            let summary = run.output_summary.as_deref().filter(|summary| !summary.trim().is_empty() && *summary != SILENT_SUMMARY)?;
+            let time = jiff::Timestamp::from_millisecond(run.finished_at_ms?).ok()?.to_zoned(zone.clone()).strftime("%H:%M").to_string();
+            Some(format!("{time} «{}»: {summary}", bounded(&run.action_name, 80)))
+        })
+        .collect::<Vec<_>>();
+    // The newest ones, if the day was long.
+    if sent.len() > MAX_SENT_TODAY {
+        sent.drain(..sent.len() - MAX_SENT_TODAY);
+    }
+    sent
+}
+
+/// Messages of other actions a run reads.
+const MAX_SENT_TODAY: usize = 12;
 
 /// When the previous finished run of an action ended (`runs` oldest first),
 /// as «hoy 14:00»; `None` for its first run.
@@ -82,7 +108,8 @@ pub fn action_guidance(action: &ScheduledActionPrompt) -> String {
             action.name, action.when
         ),
         "Usá tus reglas, tu memoria, tus pensamientos y tus herramientas como en cualquier pedido del Owner.".to_string(),
-        "Tu respuesta final es el mensaje que le llega por Telegram: breve, directo y en Markdown simple (**negrita**, listas con guiones), nunca en HTML.".to_string(),
+        "Tu respuesta final es el mensaje que le llega por Telegram: breve, directo y en Markdown simple, nunca en HTML.".to_string(),
+        "Respetá el largo, el tono y el formato que pide el prompt: si pide una o dos líneas o un máximo de caracteres, cumplilo; si no pide negritas, listas ni emoji, no los uses. Revisá tu texto contra esas pautas antes de terminar.".to_string(),
     ];
     match action.kind {
         AiActionKind::Reminder => lines.push(
@@ -102,6 +129,12 @@ pub fn action_guidance(action: &ScheduledActionPrompt) -> String {
 {}",
             action.recent_messages.iter().map(|message| format!("- {message}")).collect::<Vec<_>>().join("
 ")
+        ));
+    }
+    if !action.sent_today.is_empty() {
+        lines.push(format!(
+            "Lo que ya le mandaron hoy otras acciones (hora, acción y mensaje). No repitas esos avisos, recordatorios ni propuestas salvo que haya novedades:\n{}",
+            action.sent_today.iter().map(|message| format!("- {message}")).collect::<Vec<_>>().join("\n")
         ));
     }
     if let Some(previous) = action.previous_run.as_deref() {

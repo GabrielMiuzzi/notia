@@ -45,7 +45,8 @@ import { selectSelectedLibraryId, selectActiveLibrary } from '../../features/lib
 import { activateSpecialTab, setActiveTabPath, COLDPASS_WORKSPACE_TAB_PATH } from '../../features/documents/documentsSlice'
 import { selectTreeNodes, selectActiveDocument, selectActiveWorkspaceView, selectFlatFileList } from '../../features/documents/documentsSelectors'
 import { notiaTimer } from '../../services/runtime/notiaLogger'
-import { saveAiPreferences } from '../../services/preferences/aiSettingsStorage'
+import { saveAiPreferences, withoutAiKeys } from '../../services/preferences/aiSettingsStorage'
+import { themeShellClass } from '../../services/preferences/themeStorage'
 import { useBackupSettingsMigration } from './hooks/useBackupSettingsMigration'
 import { useDevicePreferencesPersistence } from './hooks/useDevicePreferencesPersistence'
 import type { MarkdownDocumentUpdate, MarkdownSelectionContext } from '../../types/views/markdownSelection'
@@ -331,7 +332,7 @@ function NotiaMenuComponent() {
   const handleAiPreferencesChange = useCallback<(value: Parameters<typeof setAiSettings>[0]) => void>(
     (next) => {
       saveAiPreferences(next)
-      dispatch(setAiSettings({ ...next, apiKey: '' }))
+      dispatch(setAiSettings(withoutAiKeys(next)))
     },
     [dispatch],
   )
@@ -620,7 +621,7 @@ function NotiaMenuComponent() {
   return (
     <NotiaActionsProvider actions={actionsValue}>
       <div
-        className={`notia-app-shell ${theme === 'dark' ? 'notia-theme-dark' : 'notia-theme-light'} ${
+        className={`notia-app-shell ${themeShellClass(theme)} ${
           isAndroidRuntime ? 'notia-app-shell--android' : ''
         }`.trim()}
       >

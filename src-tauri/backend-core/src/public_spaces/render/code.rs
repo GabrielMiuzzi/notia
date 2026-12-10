@@ -70,6 +70,11 @@ pub(crate) fn code_block(language: &str, text: &str, view: CodeView) -> String {
             escape_text(text)
         );
     }
+    plain_code_block(language, text, view)
+}
+
+/// A code block whatever its language: no diagram nor formula.
+pub(crate) fn plain_code_block(language: &str, text: &str, view: CodeView) -> String {
     let mut html = format!("<div class=\"ps-code-block\" data-numbers=\"{}\" data-wrap=\"{}\"><div class=\"ps-code-head\">", view.numbers, view.wrap);
     if !language.is_empty() {
         html.push_str(&format!("<span class=\"ps-code-lang\">{}</span>", escape_text(&language.to_lowercase())));

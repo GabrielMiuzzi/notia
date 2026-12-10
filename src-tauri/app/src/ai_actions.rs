@@ -249,6 +249,21 @@ fn query_runs(connection: &Connection, filter: &str, value: impl rusqlite::ToSql
     Ok(runs)
 }
 
+/// What the other actions sent today, for the prompt of a run. A read
+/// that fails leaves it empty: the run goes on without it.
+fn sent_today(
+    app: &AppHandle,
+    database: &LibraryDatabaseContext,
+    action_id: Option<&str>,
+    zone: &jiff::tz::TimeZone,
+    today: jiff::civil::Date,
+) -> Vec<String> {
+    let start = today.to_zoned(zone.clone()).map(|day| day.timestamp().as_millisecond()).unwrap_or_default();
+    read(app, database, |connection| query_runs(connection, "finished_at >= ?1 AND status = 'success'", start))
+        .map(|runs| crate::backend::ai_actions::prompts::sent_today(&runs, action_id, zone))
+        .unwrap_or_default()
+}
+
 /// The recent runs, plus every run of the one-time actions (whose single
 /// occurrence may be older).
 fn planning_runs(connection: &Connection, now: i64) -> AiActionsResult<Vec<AiActionRun>> {
@@ -1006,9 +1021,10 @@ fn start_run(
     let zone = time_zone(&library_zone(app, library_id));
     let today = jiff::Timestamp::now().to_zoned(zone.clone()).date();
     let previous_run = crate::backend::ai_actions::prompts::previous_run(&runs, &run.id, &zone, today);
+    let sent_today = sent_today(app, database, run.action_id.as_deref(), &zone, today);
     let job = ActionJob {
         run_id: run.id.clone(),
-        prompt: ScheduledActionPrompt { name: name.to_string(), kind, when: when.to_string(), test, recent_messages, previous_run },
+        prompt: ScheduledActionPrompt { name: name.to_string(), kind, when: when.to_string(), test, recent_messages, previous_run, sent_today },
         request: action_request(name, prompt, &crate::local_time::local_now().1, test),
     };
     if enqueue_action(app, library_id, job) == ActionEnqueue::Queued {
@@ -1098,6 +1114,7 @@ fn start_workflow_run(
                 test,
                 recent_messages: crate::backend::ai_actions::prompts::recent_messages(&runs),
                 previous_run: crate::backend::ai_actions::prompts::previous_run(&runs, &run.id, &zone, today),
+                sent_today: sent_today(&app, &database, run.action_id.as_deref(), &zone, today),
             },
             request: action_request(&name, &format!("{prompt}\n\n{section}"), &crate::local_time::local_now().1, test),
         };

@@ -79,9 +79,99 @@ pub fn is_space_folder(items: &[SpaceItem], folder: &str) -> bool {
     folders(items).any(|item| item.path.eq_ignore_ascii_case(folder))
 }
 
+/// Whether the Owner may delete `folder`, with all it holds, from the site:
+/// a folder inside one the space publishes, never one of those (they leave
+/// the space from Notia's settings).
+pub fn is_deletable_folder(items: &[SpaceItem], folder: &str) -> bool {
+    is_creatable_folder(items, folder) && !is_space_folder(items, folder)
+}
+
+/// Whether `path` is inside `folder`, at any depth, without distinguishing case.
+pub fn is_inside(path: &str, folder: &str) -> bool {
+    !folder.is_empty() && path.to_lowercase().starts_with(&format!("{}/", folder.to_lowercase()))
+}
+
+/// The page to show once the pages for which `gone` holds leave `order`:
+/// the first one left after them, or else the last one before them.
+pub fn page_after_removal(order: &[String], gone: impl Fn(&str) -> bool) -> Option<&str> {
+    let first = order.iter().position(|page| gone(page))?;
+    order[first..]
+        .iter()
+        .find(|page| !gone(page))
+        .or_else(|| order[..first].iter().rev().find(|page| !gone(page)))
+        .map(String::as_str)
+}
+
 /// The folder of the note at `path`; empty at the library root.
 pub fn parent_folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// Where the Owner drops a page in the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropTarget {
+    /// Right before this page, in its folder.
+    BeforePage(String),
+    /// Right after this page, in its folder.
+    AfterPage(String),
+    /// Right before the pages of this folder, in the folder that holds it.
+    BeforeFolder(String),
+    /// At the end of this folder.
+    Inside(String),
+}
+
+/// A page moved in the index: the folder it goes to and the reading order
+/// of the space with it in its new place (its path still the old one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedMove {
+    pub folder: String,
+    pub order: Vec<String>,
+}
+
+/// Where `page` goes when the Owner drops it on `target`, over the reading
+/// order the index shows (`order`, every page of the space). Dropping it on
+/// itself, or into the only folder it fills, leaves everything as it is.
+pub fn plan_move(order: &[String], page: &str, target: &DropTarget) -> Result<PlannedMove, &'static str> {
+    let Some(from) = order.iter().position(|path| path.eq_ignore_ascii_case(page)) else {
+        return Err("Esa página no está en el índice.");
+    };
+    let unchanged = || PlannedMove { folder: parent_folder(&order[from]).to_string(), order: order.to_vec() };
+    let mut rest: Vec<String> = order.iter().filter(|path| !path.eq_ignore_ascii_case(page)).cloned().collect();
+    let page_at = |target: &str| rest.iter().position(|path| path.eq_ignore_ascii_case(target)).ok_or("Esa página no está en el índice.");
+    let (folder, at) = match target {
+        DropTarget::BeforePage(target) | DropTarget::AfterPage(target) if target.eq_ignore_ascii_case(page) => return Ok(unchanged()),
+        DropTarget::BeforePage(target) => (parent_folder(&rest[page_at(target)?]).to_string(), page_at(target)?),
+        DropTarget::AfterPage(target) => (parent_folder(&rest[page_at(target)?]).to_string(), page_at(target)? + 1),
+        DropTarget::BeforeFolder(folder) => {
+            let first = rest.iter().position(|path| is_inside(path, folder));
+            match first {
+                Some(first) => (parent_folder(folder).to_string(), first),
+                None if is_inside(page, folder) => return Ok(unchanged()),
+                None => return Err("Esa carpeta no tiene páginas."),
+            }
+        }
+        DropTarget::Inside(folder) => match rest.iter().rposition(|path| is_inside(path, folder)) {
+            Some(last) => (folder.clone(), last + 1),
+            None if is_inside(page, folder) => return Ok(unchanged()),
+            None => return Err("Esa carpeta no tiene páginas."),
+        },
+    };
+    rest.insert(at, order[from].clone());
+    Ok(PlannedMove { folder, order: rest })
+}
+
+/// The `previousPage` and `nextPage` each page of `order` needs for the
+/// reading order to be exactly `order`: one chain from the first page to
+/// the last.
+pub fn chain_links(order: &[String]) -> Vec<(&str, Option<&str>, Option<&str>)> {
+    order
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let previous = index.checked_sub(1).map(|before| order[before].as_str());
+            (path.as_str(), previous, order.get(index + 1).map(String::as_str))
+        })
+        .collect()
 }
 
 /// The reading-order properties of a page.
@@ -117,6 +207,29 @@ pub fn changed_links(published: &str, pending: &str, path: &str) -> Vec<(&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_folders_inside_the_published_ones_are_deleted() {
+        let items = vec![SpaceItem { path: "Curso".to_string(), kind: ItemKind::Folder }];
+        assert!(is_deletable_folder(&items, "Curso/Guias"));
+        assert!(is_deletable_folder(&items, "Curso/Guias/Avanzado"));
+        assert!(!is_deletable_folder(&items, "Curso"));
+        assert!(!is_deletable_folder(&items, "Otra"));
+        assert!(!is_deletable_folder(&items, "Curso/../Otra"));
+        assert!(is_inside("curso/guias/Uno.md", "Curso/Guias"));
+        assert!(!is_inside("Curso/GuiasViejas/Uno.md", "Curso/Guias"));
+        assert!(!is_inside("Curso/Uno.md", ""));
+    }
+
+    #[test]
+    fn after_a_removal_the_next_page_left_is_shown() {
+        let order: Vec<String> = ["A.md", "G/B.md", "G/C.md", "D.md"].iter().map(|page| page.to_string()).collect();
+        assert_eq!(page_after_removal(&order, |page| is_inside(page, "G")), Some("D.md"));
+        assert_eq!(page_after_removal(&order, |page| page == "D.md"), Some("G/C.md"));
+        assert_eq!(page_after_removal(&order, |page| page == "A.md"), Some("G/B.md"));
+        assert_eq!(page_after_removal(&order, |_| true), None);
+        assert_eq!(page_after_removal(&order, |page| page == "X.md"), None);
+    }
 
     #[test]
     fn a_pending_version_names_its_content() {
@@ -179,6 +292,52 @@ mod tests {
         assert!(!is_creatable_folder(&items, "Curso/../x"));
         assert!(is_space_folder(&items, "curso"));
         assert!(!is_space_folder(&items, "Curso/tema"));
+    }
+
+    fn course_order() -> Vec<String> {
+        ["Curso/uno.md", "Curso/dos.md", "Curso/tema/tema.md", "Curso/tema/a.md", "Curso/tema/b.md", "Curso/tres.md"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn a_page_dropped_next_to_another_takes_its_folder_and_place() {
+        let order = course_order();
+        let before = plan_move(&order, "Curso/tres.md", &DropTarget::BeforePage("Curso/tema/a.md".into())).expect("before");
+        assert_eq!(before.folder, "Curso/tema");
+        assert_eq!(before.order, ["Curso/uno.md", "Curso/dos.md", "Curso/tema/tema.md", "Curso/tres.md", "Curso/tema/a.md", "Curso/tema/b.md"]);
+        let after = plan_move(&order, "Curso/tema/b.md", &DropTarget::AfterPage("Curso/uno.md".into())).expect("after");
+        assert_eq!(after.folder, "Curso");
+        assert_eq!(after.order, ["Curso/uno.md", "Curso/tema/b.md", "Curso/dos.md", "Curso/tema/tema.md", "Curso/tema/a.md", "Curso/tres.md"]);
+        let up = plan_move(&order, "curso/dos.md", &DropTarget::BeforePage("Curso/uno.md".into())).expect("up");
+        assert_eq!(up.order[..2], ["Curso/dos.md", "Curso/uno.md"]);
+    }
+
+    #[test]
+    fn a_page_dropped_on_a_folder_goes_at_its_end_or_before_it() {
+        let order = course_order();
+        let inside = plan_move(&order, "Curso/uno.md", &DropTarget::Inside("Curso/tema".into())).expect("inside");
+        assert_eq!(inside.folder, "Curso/tema");
+        assert_eq!(inside.order, ["Curso/dos.md", "Curso/tema/tema.md", "Curso/tema/a.md", "Curso/tema/b.md", "Curso/uno.md", "Curso/tres.md"]);
+        let before = plan_move(&order, "Curso/tres.md", &DropTarget::BeforeFolder("Curso/tema".into())).expect("before folder");
+        assert_eq!(before.folder, "Curso");
+        assert_eq!(before.order, ["Curso/uno.md", "Curso/dos.md", "Curso/tres.md", "Curso/tema/tema.md", "Curso/tema/a.md", "Curso/tema/b.md"]);
+    }
+
+    #[test]
+    fn a_drop_that_changes_nothing_keeps_the_order() {
+        let order = course_order();
+        let on_itself = plan_move(&order, "Curso/dos.md", &DropTarget::AfterPage("Curso/dos.md".into())).expect("itself");
+        assert_eq!((on_itself.folder.as_str(), on_itself.order), ("Curso", order.clone()));
+        let only = ["Curso/uno.md", "Curso/solo/x.md"].map(String::from).to_vec();
+        assert_eq!(plan_move(&only, "Curso/solo/x.md", &DropTarget::Inside("Curso/solo".into())).expect("only").order, only);
+        assert!(plan_move(&order, "Curso/otra.md", &DropTarget::Inside("Curso".into())).is_err());
+        assert!(plan_move(&order, "Curso/uno.md", &DropTarget::BeforePage("Curso/otra.md".into())).is_err());
+        assert!(plan_move(&order, "Curso/uno.md", &DropTarget::Inside("Curso/vacia".into())).is_err());
+    }
+
+    #[test]
+    fn the_chain_follows_the_order() {
+        let order = ["a.md", "b.md", "c.md"].map(String::from).to_vec();
+        assert_eq!(chain_links(&order), vec![("a.md", None, Some("b.md")), ("b.md", Some("a.md"), Some("c.md")), ("c.md", Some("b.md"), None)]);
     }
 
     #[test]

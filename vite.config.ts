@@ -168,6 +168,9 @@ export default defineConfig(() => ({
       output: {
         manualChunks(id: string | undefined) {
           if (!id) return undefined
+          // Vite's preload helper on its own: Monaco's lazy languages use it, and
+          // inside vendor-monaco every entry would load Monaco to reach it.
+          if (id.includes('vite/preload-helper')) return 'vite-preload'
           // React on its own: the public site needs it without MUI or the icons.
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react'
           if (id.includes('node_modules/@mui/material')) return 'vendor-mui'

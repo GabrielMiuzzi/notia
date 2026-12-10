@@ -162,7 +162,7 @@ mod tests {
         assert!(needs_window("BiometricPlugin", "status"));
         assert!(needs_window("ContinuityPlugin", "copySecret"));
         assert!(!needs_window("ContinuityPlugin", "beginWork"));
-        assert!(!needs_window("AiBridgePlugin", "chat"));
+        assert!(!needs_window("LibraryDatabasePlugin", "query"));
 
         let native = Arc::new(Recorded::default());
         let register = registrar(native.clone(), Arc::new(RelayDialogs::default()));

@@ -41,6 +41,7 @@ function Conversation({ aiPreferences, library, name, onClose }: { aiPreferences
   const [messages, setMessages] = useState<StoredChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [streamingMessage, setStreamingMessage] = useState('')
+  const [streamingThinking, setStreamingThinking] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -52,7 +53,7 @@ function Conversation({ aiPreferences, library, name, onClose }: { aiPreferences
   useEffect(() => {
     const thread = threadRef.current
     if (thread) thread.scrollTop = thread.scrollHeight
-  }, [messages, streamingMessage, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
+  }, [messages, streamingMessage, streamingThinking, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
 
   const submit = async () => {
     const prompt = draft.trim()
@@ -68,6 +69,7 @@ function Conversation({ aiPreferences, library, name, onClose }: { aiPreferences
     setMessages((current) => [...current, { role: 'user', content: prompt }])
     setDraft('')
     setStreamingMessage('')
+    setStreamingThinking('')
     setError(null)
     setIsSubmitting(true)
     try {
@@ -79,6 +81,7 @@ function Conversation({ aiPreferences, library, name, onClose }: { aiPreferences
         previousMessages,
         signal: controller.signal,
         onMessageDelta: (delta) => setStreamingMessage((current) => current + delta),
+        onThinkingDelta: (delta) => setStreamingThinking((current) => current + delta),
         prompts: prompts.handlers,
       })
       setMessages((current) => [...current, { role: 'assistant', content: outcome.answer }])
@@ -89,6 +92,7 @@ function Conversation({ aiPreferences, library, name, onClose }: { aiPreferences
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null
       setStreamingMessage('')
+      setStreamingThinking('')
       setIsSubmitting(false)
     }
   }
@@ -139,7 +143,7 @@ function Conversation({ aiPreferences, library, name, onClose }: { aiPreferences
           aiAvailabilityMessage={null}
           selectedChatFilePath={null}
           showHistoryPanel={false}
-          streamingThinking=""
+          streamingThinking={streamingThinking}
           streamingAssistantMessage={streamingMessage}
           {...prompts.threadProps}
           threadRef={threadRef}

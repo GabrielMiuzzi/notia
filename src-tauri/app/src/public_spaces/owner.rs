@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 use crate::backend::markdown_editing::with_property;
 use crate::backend::page_links::{extract_link_path, resolve_link_path};
 use crate::backend::public_spaces::editing::{
-    changed_links, entry_name, is_creatable_folder, is_editable_page, is_space_folder, linked_page, new_page_source, page_link, pending_revision,
-    FIRST_PAGE_TITLE,
+    chain_links, changed_links, entry_name, is_creatable_folder, is_deletable_folder, is_editable_page, is_inside, is_space_folder, linked_page,
+    new_page_source, page_after_removal, page_link, parent_folder, pending_revision, plan_move, DropTarget, FIRST_PAGE_TITLE,
 };
 use crate::backend::public_spaces::render::links::page_url;
 use crate::backend::public_spaces::{is_unpublished, PublicSpace, PUBLISHED_PROPERTY};
@@ -150,9 +150,9 @@ fn write_page(app: &AppHandle, space: &PublicSpace, path: &str, content: String,
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SavePayload {
-    path: String,
-    content: String,
-    expected_revision: String,
+    pub(super) path: String,
+    pub(super) content: String,
+    pub(super) expected_revision: String,
 }
 
 /// `POST /api/owner/save`: the editor's save, over the revision it loaded.
@@ -413,6 +413,123 @@ fn unlink(app: &AppHandle, space: &PublicSpace, page: &str, source: &str) -> Res
     })
 }
 
+/// Sets `previousPage` and `nextPage` of every page of `order` so the
+/// reading order is exactly `order`. Only the links that differ are
+/// written; at the ends, a link to a note outside the space stays, as the
+/// index skips it anyway, unless the note is one of `gone` (being deleted).
+fn relink(app: &AppHandle, space: &PublicSpace, order: &[String], gone: &[String]) -> Result<(), BackendError> {
+    let in_space = |path: &str| order.iter().chain(gone).any(|page| page.eq_ignore_ascii_case(path));
+    crate::library_documents::with_documents(app, &space.library_id, |documents| {
+        for (path, previous, next) in chain_links(order) {
+            let Some(source) = documents.read(path)? else {
+                continue;
+            };
+            for (key, wanted) in [("previousPage", previous), ("nextPage", next)] {
+                let current = linked_page(&source, path, key);
+                let keep = match (current.as_deref(), wanted) {
+                    (Some(current), Some(wanted)) => current.eq_ignore_ascii_case(wanted),
+                    (Some(current), None) => !in_space(current),
+                    (None, None) => true,
+                    (None, Some(_)) => false,
+                };
+                if !keep {
+                    set_link(app, space, documents, path, key, wanted)?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Moves the page at `path` into `folder` of the space; returns its new
+/// path. Its pending version goes with it. A folder that forces another
+/// context would take it out of the space: it goes back and the move fails.
+fn relocate(app: &AppHandle, space: &PublicSpace, path: &str, folder: &str) -> Result<String, BackendError> {
+    if !is_creatable_folder(&space.items, folder) {
+        return Err(forbidden("Esa carpeta no está en este espacio."));
+    }
+    let planned = notia_backend_core::library_tools::plan_entry_move(path, folder)?;
+    let destination = planned.destination.as_str().to_string();
+    if !is_editable_page(&space.items, &destination) {
+        return Err(not_editable());
+    }
+    if exists(app, &space.library_id, &destination)? {
+        return Err(BackendError::new(BackendErrorCode::Conflict, "Ya hay una página con ese nombre en esa carpeta.", false));
+    }
+    let before = note_state(app, space, path).map(|(_, revision)| revision);
+    crate::library_session::move_entry(app, &space.library_id, &planned)?;
+    let moved = crate::library_session::read_library_text(app, &space.library_id, &destination)?;
+    if !super::is_public_note(app, &space.library_id, &destination, &moved) {
+        if let Ok(back) = notia_backend_core::library_tools::plan_entry_move(&destination, parent_folder(path)) {
+            let _ = crate::library_session::move_entry(app, &space.library_id, &back);
+        }
+        return Err(forbidden("Esa carpeta tiene un contexto distinto de #Publico."));
+    }
+    if let Some(mut page) = pending::read(app, &space.library_id, path) {
+        // Moving is not an edit made in Notia: Merge does not ask for it.
+        let after = note_state(app, space, &destination).map(|(_, revision)| revision);
+        if let (Some(before), Some(after)) = (before, after) {
+            if page.base_revision == before {
+                page.base_revision = after;
+            }
+        }
+        page.path = destination.clone();
+        pending::write(app, &page)?;
+        pending::remove(app, &space.library_id, path)?;
+    }
+    Ok(destination)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MovePayload {
+    path: String,
+    /// `before` or `after` a `page`; `before` or `inside` a `folder`.
+    placement: String,
+    #[serde(default)]
+    page: Option<String>,
+    #[serde(default)]
+    folder: Option<String>,
+}
+
+impl MovePayload {
+    fn target(&self) -> Result<DropTarget, BackendError> {
+        let folder = self.folder.as_deref().map(|folder| folder.trim().trim_matches('/').to_string());
+        match (self.placement.as_str(), self.page.clone(), folder) {
+            ("before", Some(page), None) => Ok(DropTarget::BeforePage(page)),
+            ("after", Some(page), None) => Ok(DropTarget::AfterPage(page)),
+            ("before", None, Some(folder)) => Ok(DropTarget::BeforeFolder(folder)),
+            ("inside", None, Some(folder)) => Ok(DropTarget::Inside(folder)),
+            _ => Err(BackendError::invalid_input("No se entiende adónde va la página.")),
+        }
+    }
+}
+
+/// `POST /api/owner/move`: the Owner dragged a page in the index. It goes
+/// to the folder of where it was dropped, and `previousPage`/`nextPage`
+/// of the pages are set so the reading order is the one the index shows
+/// with the page in its new place.
+pub(super) fn move_page(app: &AppHandle, space: &PublicSpace, payload: MovePayload) -> Result<Value, BackendError> {
+    read_page(app, space, &payload.path)?;
+    let target = payload.target()?;
+    if let DropTarget::BeforeFolder(folder) | DropTarget::Inside(folder) = &target {
+        if !is_creatable_folder(&space.items, folder) {
+            return Err(forbidden("Esa carpeta no está en este espacio."));
+        }
+    }
+    // The order as the library has it now, drafts included.
+    super::forget_snapshots(app, &space.library_id);
+    let snapshot = super::snapshot(app, &space.id)?;
+    let order = snapshot.site_for(true).order().to_vec();
+    let plan = plan_move(&order, &payload.path, &target).map_err(BackendError::invalid_input)?;
+    let current = order.iter().find(|path| path.eq_ignore_ascii_case(&payload.path)).cloned().ok_or_else(not_editable)?;
+    let path = if parent_folder(&current).eq_ignore_ascii_case(&plan.folder) { current.clone() } else { relocate(app, space, &current, &plan.folder)? };
+    let order: Vec<String> = plan.order.into_iter().map(|page| if page == current { path.clone() } else { page }).collect();
+    relink(app, space, &order, &[])?;
+    refresh(app, space);
+    Ok(json!({ "path": path, "url": page_url(&path) }))
+}
+
 // ---------------------------------------------------------------------------
 // New pages, groups and folders
 // ---------------------------------------------------------------------------
@@ -422,13 +539,13 @@ fn unlink(app: &AppHandle, space: &PublicSpace, page: &str, source: &str) -> Res
 pub(super) struct CreatePayload {
     /// `page`, `group` (a subfolder of one of the space's folders) or
     /// `folder` (a subfolder anywhere inside them).
-    kind: String,
+    pub(super) kind: String,
     /// Where it goes. For a page with `after`, that page's folder.
-    folder: String,
-    title: String,
+    pub(super) folder: String,
+    pub(super) title: String,
     /// The page the new one follows in the reading order.
     #[serde(default)]
-    after: Option<String>,
+    pub(super) after: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -507,10 +624,22 @@ pub(super) fn create(app: &AppHandle, space: &PublicSpace, payload: CreatePayloa
     Ok(json!({ "path": path, "url": page_url(&path) }))
 }
 
+/// The reading order of the space as the library has it now, drafts included.
+fn current_order(app: &AppHandle, space: &PublicSpace) -> Result<Vec<String>, BackendError> {
+    super::forget_snapshots(app, &space.library_id);
+    Ok(super::snapshot(app, &space.id)?.site_for(true).order().to_vec())
+}
+
+/// The URL of the page to show once `gone` leaves `order`, if one is left.
+fn url_after_removal(order: &[String], gone: impl Fn(&str) -> bool) -> Option<String> {
+    page_after_removal(order, gone).map(page_url)
+}
+
 /// `POST /api/owner/delete`: the page goes, and the pages around it are
-/// joined in the reading order.
+/// joined in the reading order. `url` is the page to show instead.
 pub(super) fn delete(app: &AppHandle, space: &PublicSpace, payload: PagePayload) -> Result<Value, BackendError> {
     let (source, _) = read_page(app, space, &payload.path)?;
+    let after = url_after_removal(&current_order(app, space)?, |page| page.eq_ignore_ascii_case(&payload.path));
     unlink(app, space, &payload.path, &source)?;
     let result = crate::library_session::mutate_entry_at(app, &space.library_id, "delete", &payload.path, None, None, None, None);
     if !result.ok {
@@ -518,7 +647,55 @@ pub(super) fn delete(app: &AppHandle, space: &PublicSpace, payload: PagePayload)
     }
     pending::remove(app, &space.library_id, &payload.path)?;
     refresh(app, space);
-    Ok(json!({ "ok": true }))
+    Ok(json!({ "ok": true, "url": after }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FolderPayload {
+    folder: String,
+}
+
+/// `POST /api/owner/delete-folder`: a folder of the space goes with all it
+/// holds (pages, subfolders, images). The pages around it are joined in the
+/// reading order. It is refused for the folders the space publishes and
+/// for a folder holding notes that are not in the space, which the Owner
+/// does not see from the site. `url` is the page to show instead.
+pub(super) fn delete_folder(app: &AppHandle, space: &PublicSpace, payload: FolderPayload) -> Result<Value, BackendError> {
+    let folder = payload.folder.trim().trim_matches('/').to_string();
+    if is_space_folder(&space.items, &folder) {
+        return Err(forbidden("Esa carpeta es la que publica el espacio: se quita desde Configuraciones → Publicar."));
+    }
+    if !is_deletable_folder(&space.items, &folder) {
+        return Err(forbidden("Esa carpeta no está en este espacio."));
+    }
+    // What the folder holds now, not what the index last saw.
+    crate::library_inventory::reindex_library_if_changed(app, &space.library_id)?;
+    let (files, _) = crate::library_inventory::inventory_files(app, &space.library_id)?;
+    let inside: Vec<String> = files.into_iter().filter(|path| is_inside(path, &folder)).collect();
+    if inside.is_empty() {
+        return Err(BackendError::new(BackendErrorCode::NotFound, "Esa carpeta no existe o ya está vacía.", false));
+    }
+    let notes: Vec<&String> = inside.iter().filter(|path| path.to_lowercase().ends_with(".md")).collect();
+    for note in &notes {
+        let source = crate::library_session::read_library_text(app, &space.library_id, note)?;
+        if !is_editable_page(&space.items, note) || !super::is_public_note(app, &space.library_id, note, &source) {
+            return Err(forbidden("La carpeta tiene notas que no son de la wiki (sin el contexto #Publico). Eliminala desde Notia."));
+        }
+    }
+    let order = current_order(app, space)?;
+    let after = url_after_removal(&order, |page| is_inside(page, &folder));
+    let (gone, kept): (Vec<String>, Vec<String>) = order.into_iter().partition(|page| is_inside(page, &folder));
+    relink(app, space, &kept, &gone)?;
+    let result = crate::library_session::mutate_entry_at(app, &space.library_id, "delete", &folder, None, None, None, None);
+    if !result.ok {
+        return Err(BackendError::new(BackendErrorCode::Storage, result.error.unwrap_or_else(|| "No se pudo eliminar la carpeta.".to_string()), true));
+    }
+    for note in &notes {
+        pending::remove(app, &space.library_id, note)?;
+    }
+    refresh(app, space);
+    Ok(json!({ "ok": true, "pages": notes.len(), "url": after }))
 }
 
 /// After a page comes or goes: the library index is read again now, so the
@@ -582,7 +759,7 @@ pub(super) fn invoke(app: &AppHandle, space: &PublicSpace, command: &str, args: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::host::{AppPaths, HostPorts, Manager};
     use crate::library_catalog::{backend_add_library, CatalogLibrary};
@@ -597,7 +774,7 @@ mod tests {
 
     /// A library with a published folder `Wiki` (`uno` → `dos`) and the
     /// space that publishes it.
-    fn setup() -> (AppHandle, PublicSpace, std::path::PathBuf) {
+    pub(in crate::public_spaces) fn setup() -> (AppHandle, PublicSpace, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!("notia-wiki-owner-{}", uuid::Uuid::new_v4()));
         let folder = root.join("gaia");
         std::fs::create_dir_all(folder.join("Wiki")).expect("folder");
@@ -859,6 +1036,111 @@ mod tests {
         assert_eq!(document(&app, &space, "Privado/secreto.md").unwrap_err().code, BackendErrorCode::Forbidden);
         assert_eq!(document(&app, &space, "Wiki/../Privado/secreto.md").unwrap_err().code, BackendErrorCode::Forbidden);
         assert_eq!(invoke(&app, &space, "library_read_document", &json!({ "payload": { "path": "Wiki/uno.md" } })).unwrap_err().code, BackendErrorCode::Unsupported);
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    fn moved(app: &AppHandle, space: &PublicSpace, path: &str, placement: &str, page: Option<&str>, folder: Option<&str>) -> Result<String, BackendError> {
+        let payload = MovePayload { path: path.into(), placement: placement.into(), page: page.map(str::to_string), folder: folder.map(str::to_string) };
+        move_page(app, space, payload).map(|moved| moved["path"].as_str().expect("path").to_string())
+    }
+
+    fn owner_order(app: &AppHandle) -> Vec<String> {
+        super::super::snapshot(app, "wiki").expect("snapshot").site_for(true).order().to_vec()
+    }
+
+    #[test]
+    fn a_dragged_page_takes_its_place_and_the_reading_order_follows() {
+        let (app, space, folder) = setup();
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).expect("note");
+        create(&app, &space, CreatePayload { kind: "page".into(), folder: "Wiki".into(), title: "tres".into(), after: Some("Wiki/dos.md".into()) }).expect("tres");
+        create(&app, &space, CreatePayload { kind: "group".into(), folder: "Wiki".into(), title: "Guías".into(), after: None }).expect("group");
+        assert_eq!(owner_order(&app), ["Wiki/uno.md", "Wiki/dos.md", "Wiki/tres.md", "Wiki/Guías/Nueva página.md"]);
+
+        // Up, in the same folder: the whole space is one chain in the new order.
+        assert_eq!(moved(&app, &space, "Wiki/tres.md", "before", Some("Wiki/uno.md"), None).expect("up"), "Wiki/tres.md");
+        assert_eq!(owner_order(&app), ["Wiki/tres.md", "Wiki/uno.md", "Wiki/dos.md", "Wiki/Guías/Nueva página.md"]);
+        assert!(read("Wiki/tres.md").contains("previousPage: N/A") && read("Wiki/tres.md").contains("nextPage: \"[[Wiki/uno.md]]\""));
+        assert!(read("Wiki/uno.md").contains("previousPage: \"[[Wiki/tres.md]]\""));
+        assert!(read("Wiki/dos.md").contains("nextPage: \"[[Wiki/Guías/Nueva página.md]]\""));
+        assert!(read("Wiki/Guías/Nueva página.md").contains("previousPage: \"[[Wiki/dos.md]]\""));
+
+        // Into a folder: the note moves there, at its end.
+        let uno = moved(&app, &space, "Wiki/uno.md", "inside", None, Some("Wiki/Guías")).expect("inside");
+        assert_eq!(uno, "Wiki/Guías/uno.md");
+        assert!(!folder.join("Wiki/uno.md").exists());
+        assert_eq!(owner_order(&app), ["Wiki/tres.md", "Wiki/dos.md", "Wiki/Guías/Nueva página.md", "Wiki/Guías/uno.md"]);
+        assert!(read("Wiki/tres.md").contains("nextPage: \"[[Wiki/dos.md]]\""));
+        assert!(read("Wiki/Guías/uno.md").contains("previousPage: \"[[Wiki/Guías/Nueva página.md]]\"") && read("Wiki/Guías/uno.md").contains("nextPage: N/A"));
+        // Readers step over the draft.
+        assert_eq!(reader_next(&app, "/Wiki/dos"), "/Wiki/Gu%C3%ADas/uno");
+
+        // A published page with pending changes takes them along, and Merge
+        // does not take the move for an edit made in Notia.
+        let (content, revision) = opened(&app, &space, "Wiki/dos.md");
+        save(&app, &space, SavePayload { path: "Wiki/dos.md".into(), content: content.replace("# Dos", "# Dos editada"), expected_revision: revision }).expect("pending");
+        let dos = moved(&app, &space, "Wiki/dos.md", "before", Some("Wiki/Guías/Nueva página.md"), None).expect("with pending");
+        assert_eq!(dos, "Wiki/Guías/dos.md");
+        assert!(pending::read(&app, "gaia", "Wiki/dos.md").is_none());
+        let pending_content = pending::read(&app, "gaia", &dos).expect("pending moved").content;
+        assert!(pending_content.contains("# Dos editada") && pending_content.contains("nextPage: \"[[Wiki/Guías/Nueva página.md]]\""));
+        merge(&app, &space, MergePayload { path: dos.clone(), force: false }).expect("merged");
+        assert!(read("Wiki/Guías/dos.md").contains("# Dos editada"));
+        assert_eq!(owner_order(&app), ["Wiki/tres.md", "Wiki/Guías/dos.md", "Wiki/Guías/Nueva página.md", "Wiki/Guías/uno.md"]);
+
+        // Out of the group, before it: a loose page again.
+        assert_eq!(moved(&app, &space, "Wiki/Guías/uno.md", "after", Some("Wiki/tres.md"), None).expect("out"), "Wiki/uno.md");
+        assert_eq!(owner_order(&app), ["Wiki/tres.md", "Wiki/uno.md", "Wiki/Guías/dos.md", "Wiki/Guías/Nueva página.md"]);
+
+        // Nothing leaves the space, and a name taken in the folder stays.
+        assert_eq!(moved(&app, &space, "Wiki/uno.md", "inside", None, Some("Privado")).unwrap_err().code, BackendErrorCode::Forbidden);
+        assert_eq!(moved(&app, &space, "Privado/secreto.md", "before", Some("Wiki/uno.md"), None).unwrap_err().code, BackendErrorCode::Forbidden);
+        create(&app, &space, CreatePayload { kind: "page".into(), folder: "Wiki/Guías".into(), title: "tres".into(), after: None }).expect("same name");
+        assert_eq!(moved(&app, &space, "Wiki/tres.md", "inside", None, Some("Wiki/Guías")).unwrap_err().code, BackendErrorCode::Conflict);
+        assert!(folder.join("Wiki/tres.md").exists());
+        assert_eq!(moved(&app, &space, "Wiki/tres.md", "inside", Some("Wiki/uno.md"), None).unwrap_err().code, BackendErrorCode::InvalidInput);
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    #[test]
+    fn a_folder_goes_with_all_it_holds_and_the_pages_around_it_are_joined() {
+        let (app, space, folder) = setup();
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).expect("note");
+        create(&app, &space, CreatePayload { kind: "group".into(), folder: "Wiki".into(), title: "Guías".into(), after: None }).expect("group");
+        create(&app, &space, CreatePayload { kind: "page".into(), folder: "Wiki/Guías".into(), title: "Paso".into(), after: Some("Wiki/Guías/Nueva página.md".into()) })
+            .expect("paso");
+        create(&app, &space, CreatePayload { kind: "page".into(), folder: "Wiki".into(), title: "tres".into(), after: Some("Wiki/dos.md".into()) }).expect("tres");
+        // One chain through the group, which comes last.
+        moved(&app, &space, "Wiki/tres.md", "after", Some("Wiki/dos.md"), None).expect("chain");
+        assert_eq!(owner_order(&app), ["Wiki/uno.md", "Wiki/dos.md", "Wiki/tres.md", "Wiki/Guías/Nueva página.md", "Wiki/Guías/Paso.md"]);
+        assert!(read("Wiki/tres.md").contains("nextPage: \"[[Wiki/Guías/Nueva página.md]]\""));
+        std::fs::write(folder.join("Wiki/Guías/foto.png"), b"png").expect("image");
+
+        // Refused: the space's own folder, one outside it, one that does not exist.
+        let refused = |name: &str| delete_folder(&app, &space, FolderPayload { folder: name.into() }).unwrap_err().code;
+        assert_eq!(refused("Wiki"), BackendErrorCode::Forbidden);
+        assert_eq!(refused("Privado"), BackendErrorCode::Forbidden);
+        assert_eq!(refused("Wiki/Nada"), BackendErrorCode::NotFound);
+        // A folder with a note that is not in the wiki stays whole.
+        std::fs::create_dir_all(folder.join("Wiki/Mixta")).expect("mixed");
+        std::fs::write(folder.join("Wiki/Mixta/publica.md"), note("createdAt: 9\n---\n# Pública\n")).expect("public");
+        std::fs::write(folder.join("Wiki/Mixta/privada.md"), "---\ncontexto: \"#Personal\"\n---\n# Privada\n").expect("private");
+        assert_eq!(refused("Wiki/Mixta"), BackendErrorCode::Forbidden);
+        assert!(folder.join("Wiki/Mixta/privada.md").exists() && folder.join("Wiki/Mixta/publica.md").exists());
+        std::fs::remove_dir_all(folder.join("Wiki/Mixta")).expect("clean mixed");
+
+        let deleted = delete_folder(&app, &space, FolderPayload { folder: "/Wiki/Guías/".into() }).expect("delete folder");
+        assert_eq!(deleted["pages"], 2);
+        // The group was last: the page before it is shown instead.
+        assert_eq!(deleted["url"], json!(page_url("Wiki/tres.md")));
+        assert!(!folder.join("Wiki/Guías").exists());
+        assert_eq!(owner_order(&app), ["Wiki/uno.md", "Wiki/dos.md", "Wiki/tres.md"]);
+        // No link is left pointing into the folder that went.
+        assert!(read("Wiki/tres.md").contains("nextPage: N/A"));
+
+        // Deleting a page also says which page to show: the next one.
+        let gone = delete(&app, &space, PagePayload { path: "Wiki/dos.md".into() }).expect("delete page");
+        assert_eq!(gone["url"], json!(page_url("Wiki/tres.md")));
+        assert_eq!(owner_order(&app), ["Wiki/uno.md", "Wiki/tres.md"]);
         let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
     }
 }

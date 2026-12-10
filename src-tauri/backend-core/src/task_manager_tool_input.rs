@@ -40,6 +40,44 @@ pub fn ticket_list_request(payload: &Value) -> Result<TaskTicketListRequest, Bac
     })
 }
 
+/// Why a filtered ticket search found nothing, so «no hay» is told apart
+/// from a filter that left the tickets out: the tickets that match without
+/// the archive limit, without the priorities, or with the title prefix as
+/// words anywhere. `count` runs a search and gives its total. `None` when
+/// the search had no filter to relax.
+pub fn empty_search_note(
+    request: &TaskTicketListRequest,
+    count: impl Fn(&TaskTicketListRequest) -> Result<usize, BackendError>,
+) -> Result<Option<String>, BackendError> {
+    let mut reasons = Vec::new();
+    if !request.include_archived {
+        let archived = TaskTicketListRequest { include_archived: true, states: Vec::new(), ..request.clone() };
+        let found = count(&archived)?;
+        if found > 0 {
+            reasons.push(format!("{found} finalizado(s) o cancelado(s) sí coinciden (pedilos con includeArchived: true)"));
+        }
+    }
+    if !request.priorities.is_empty() {
+        let found = count(&TaskTicketListRequest { priorities: Vec::new(), ..request.clone() })?;
+        if found > 0 {
+            reasons.push(format!("sin el filtro de prioridad hay {found}; la prioridad «Atrasado» se marca a mano, no sale de la fecha"));
+        }
+    }
+    if !request.title_prefix.trim().is_empty() {
+        let query = format!("{} {}", request.query, request.title_prefix).trim().to_string();
+        let found = count(&TaskTicketListRequest { title_prefix: String::new(), query, ..request.clone() })?;
+        if found > 0 {
+            reasons.push(format!("{found} tienen «{}» en otra parte del texto (buscalo en query)", request.title_prefix.trim()));
+        }
+    }
+    let filtered = !request.include_archived || !request.priorities.is_empty() || !request.title_prefix.trim().is_empty();
+    Ok(match (reasons.is_empty(), filtered) {
+        (false, _) => Some(format!("Ningún ticket coincide con todos los filtros, pero {}.", reasons.join("; "))),
+        (true, true) => Some("No hay tickets que coincidan, tampoco entre los finalizados ni con los filtros relajados.".to_string()),
+        (true, false) => None,
+    })
+}
+
 /// `replace_task_content` with `section`: the ticket's whole body with only
 /// that section changed. `mode` `append` adds `content` at the end of the
 /// section, `replace` swaps its text; a missing section is added at the end
@@ -553,6 +591,22 @@ Nada más.
         assert_eq!(request.priorities, [TaskPriority::Urgent, TaskPriority::Overdue]);
         let wrong = ticket_list_request(&json!({ "context": context, "states": ["Vencido"] })).expect_err("unknown");
         assert!(wrong.message.contains("Atrasado son los tickets vencidos"), "{}", wrong.message);
+    }
+
+    /// «titlePrefix Seguimiento devuelve 0» (2026-11-23): the only
+    /// «Seguimiento» ticket was finished. The empty answer says so.
+    #[test]
+    fn an_empty_search_says_which_filter_left_the_tickets_out() {
+        let context = json!({ "libraryId": "library", "libraryUserId": "owner" });
+        let request = ticket_list_request(&json!({ "context": context, "states": ["Pendiente"], "titlePrefix": "Seguimiento" })).expect("request");
+        let note = empty_search_note(&request, |relaxed| Ok(usize::from(relaxed.include_archived && relaxed.states.is_empty())))
+            .expect("note")
+            .expect("filtered");
+        assert!(note.contains("1 finalizado(s) o cancelado(s) sí coinciden"), "{note}");
+        let nothing = empty_search_note(&request, |_| Ok(0)).expect("note").expect("filtered");
+        assert!(nothing.starts_with("No hay tickets que coincidan"), "{nothing}");
+        let archived = TaskTicketListRequest { include_archived: true, title_prefix: String::new(), ..request };
+        assert_eq!(empty_search_note(&archived, |_| Ok(0)).expect("note"), None);
     }
     use super::*;
 

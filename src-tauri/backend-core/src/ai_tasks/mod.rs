@@ -24,6 +24,7 @@
 pub mod chat;
 pub mod prompts;
 pub mod tools;
+pub mod turn;
 pub mod views;
 pub mod waits;
 pub mod workflow;
@@ -49,6 +50,14 @@ pub const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_STEPS: usize = 30;
 /// Reviews that ask to rework before the task stops for the person.
 pub const MAX_REWORK_REVIEWS: usize = 5;
+/// Times a task plans again by itself what is missing after a step fails,
+/// before it fails for the person.
+pub const MAX_RECOVERIES: u32 = 2;
+/// Characters of each step's report in the result of a review that wrote
+/// none.
+const MAX_DIGEST_REPORT_CHARS: usize = 800;
+/// Characters of the failed step's report the planner reads.
+const MAX_RECOVERY_REPORT_CHARS: usize = 1_500;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_GOAL_CHARS: usize = 12_000;
 pub const MAX_STEP_TITLE_CHARS: usize = 200;
@@ -331,6 +340,10 @@ pub struct AiTask {
     /// The Owner's Telegram chat of a task created there.
     #[serde(default)]
     pub telegram_chat_id: Option<i64>,
+    /// The saved chat of the app the task was asked in (its logical path):
+    /// how the task ended is written there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_chat: Option<String>,
     /// The person chose «Confirmar todos» when the task was created: its
     /// changes are applied without asking (questions are still asked).
     pub approve_all: bool,
@@ -344,6 +357,13 @@ pub struct AiTask {
     /// what is still missing after the steps already done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replan: bool,
+    /// Times it planned again by itself after a step failed
+    /// (`MAX_RECOVERIES`); a resume by the person starts the count again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub recoveries: u32,
+    /// Why the last step failed, for the planner that plans around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     #[serde(default)]
     pub reviews: Vec<AiTaskReview>,
     /// What the agent asked a new review to check (`review_ai_task`).
@@ -400,11 +420,14 @@ impl AiTask {
             goal: goal.trim().to_string(),
             origin,
             telegram_chat_id,
+            origin_chat: None,
             approve_all,
             status: AiTaskStatus::Planning,
             phase: Some(AiTaskPhase::Planner),
             steps: Vec::new(),
             replan: false,
+            recoveries: 0,
+            recovery: None,
             reviews: Vec::new(),
             review_request: None,
             guidance: Vec::new(),
@@ -450,6 +473,7 @@ impl AiTask {
     /// done and adds the new ones after them, in a new round (so a review
     /// of the old goal does not approve them).
     pub fn set_plan(&mut self, planned: Vec<PlannedStep>) {
+        self.recovery = None;
         if !self.replan {
             self.steps = numbered_steps(planned, 0, 0);
             return;
@@ -476,6 +500,7 @@ impl AiTask {
             self.steps.retain(|step| step.status == StepStatus::Done);
         }
         self.replan = !self.steps.is_empty();
+        self.recovery = None;
         self.status = AiTaskStatus::Planning;
         self.phase = Some(AiTaskPhase::Planner);
         self.review_request = None;
@@ -485,6 +510,48 @@ impl AiTask {
         self.result = None;
         self.error = None;
         self.finished_at_ms = None;
+    }
+
+    /// A step failed with `error`: the task plans again what is missing,
+    /// keeping the steps done, with why it failed so the planner takes
+    /// another way. False when it already did `MAX_RECOVERIES` times.
+    pub fn recover(&mut self, index: usize, error: &str) -> bool {
+        if self.recoveries >= MAX_RECOVERIES {
+            return false;
+        }
+        let step = &self.steps[index];
+        let error = error.trim();
+        let mut note = format!("El paso {} «{}» falló: {error}", index + 1, step.title);
+        if let Some(report) = step.report.as_deref().map(str::trim).filter(|report| !report.is_empty() && *report != error) {
+            note.push_str(&format!("\nLo que informó: {}", clipped(report, MAX_RECOVERY_REPORT_CHARS)));
+        }
+        let recoveries = self.recoveries + 1;
+        self.replan(None, false);
+        self.recoveries = recoveries;
+        self.recovery = Some(note);
+        true
+    }
+
+    /// What the steps done did, for a review that wrote no result: the
+    /// report of the only one, or each one under its title, clipped.
+    fn steps_digest(&self) -> Option<String> {
+        let reports = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.status == StepStatus::Done)
+            .filter_map(|(index, step)| Some((index, step, step.report.as_deref().map(str::trim).filter(|report| !report.is_empty())?)))
+            .collect::<Vec<_>>();
+        match reports.as_slice() {
+            [] => None,
+            [(_, _, report)] => Some(report.to_string()),
+            many => Some(
+                many.iter()
+                    .map(|(index, step, report)| format!("**{}. {}**\n{}", index + 1, step.title, clipped(report, MAX_DIGEST_REPORT_CHARS)))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+        }
     }
 
     /// Index of a step by its id.
@@ -582,7 +649,15 @@ impl AiTask {
         self.review_request = None;
         self.reviews.push(AiTaskReview { round, approved: outcome.approved, feedback: outcome.feedback.clone(), at_ms: now_ms });
         if outcome.approved {
-            let result = Some(outcome.result).filter(|result| !result.trim().is_empty()).unwrap_or(outcome.feedback);
+            // A review without a result leaves the work itself: the report of
+            // the only step, or what each step did. Its comments may be a
+            // question to the person («si querés que siga así, confirmá»)
+            // instead of the list asked, and the last step alone tells only
+            // its part (2026-12-05).
+            let result = Some(outcome.result)
+                .filter(|result| !result.trim().is_empty())
+                .or_else(|| self.steps_digest())
+                .unwrap_or(outcome.feedback);
             self.result = Some(clipped_report(&result));
             return ReviewEffect::Approved;
         }
@@ -604,6 +679,10 @@ impl AiTask {
         self.steps.extend(numbered_steps(steps, round + 1, start));
         ReviewEffect::Rework
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What a review did to the task.

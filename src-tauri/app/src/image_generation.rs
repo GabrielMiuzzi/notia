@@ -387,31 +387,6 @@ pub(crate) fn backend_delete_image_models(app: AppHandle) -> Result<ImageModelsS
 // Generation
 // ---------------------------------------------------------------------------
 
-/// Asks the Ollama at `url` (on this computer) to unload the models it
-/// keeps on the GPU, so the image model has the card; Ollama loads the chat
-/// model again for the next reply. Best effort: an Ollama that does not
-/// answer leaves the image to the memory it finds.
-pub(crate) fn release_ollama_gpu(url: &str) {
-    let url = url.trim_end_matches('/').to_string();
-    let released = crate::host::async_runtime::block_on(async move {
-        let client = crate::http_client::client_builder().timeout(Duration::from_secs(5)).build().ok()?;
-        let loaded = client.get(format!("{url}/api/ps")).send().await.ok()?.json::<serde_json::Value>().await.ok()?;
-        let mut released = 0;
-        for model in loaded.get("models")?.as_array()? {
-            let on_gpu = model.get("size_vram").and_then(serde_json::Value::as_u64).unwrap_or(0) > 0;
-            let Some(name) = model.get("name").and_then(serde_json::Value::as_str).filter(|_| on_gpu) else { continue };
-            let body = serde_json::json!({ "model": name, "keep_alive": 0 });
-            if client.post(format!("{url}/api/generate")).json(&body).send().await.is_ok() {
-                released += 1;
-            }
-        }
-        Some(released)
-    });
-    if let Some(count) = released.filter(|count| *count > 0) {
-        log::info!("[notia:images] Ollama liberó {count} modelo(s) de la GPU para la imagen");
-    }
-}
-
 /// One image at a time: two would not fit the GPU together.
 fn running() -> &'static Mutex<()> {
     static RUNNING: Mutex<()> = Mutex::new(());
@@ -572,11 +547,33 @@ pub(crate) fn draw(app: &AppHandle, control: &RequestControl, mut job: ImageJob,
     let size = job.size.or(reference.as_ref().map(|(_, (width, height))| images::fit_size(*width, *height))).unwrap_or((1024, 1024));
     job.size = Some(size);
     let _turn = wait_turn(control)?;
+    let reference = reference.as_ref().map(|(png, _)| png.as_slice());
+    let png = match draw_once(app, control, &job, size, reference) {
+        // The video driver sometimes is not ready on the first run after the
+        // PC wakes up; a second run usually finds it.
+        Err(error) if is_missing_vulkan_driver(&error) => draw_once(app, control, &job, size, reference)?,
+        other => other?,
+    };
+    Ok((png, job))
+}
+
+/// One sd-cli run in its own work folder, removed afterwards.
+fn draw_once(
+    app: &AppHandle,
+    control: &RequestControl,
+    job: &ImageJob,
+    size: (u32, u32),
+    reference: Option<&[u8]>,
+) -> Result<Vec<u8>, BackendError> {
     let work = models_dir(app)?.with_file_name("runs").join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&work).map_err(|_| internal("No se pudo preparar la carpeta de trabajo de la imagen."))?;
-    let png = run_sd_cli(app, control, &job, size, reference.as_ref().map(|(png, _)| png.as_slice()), &work);
+    let png = run_sd_cli(app, control, job, size, reference, &work);
     let _ = std::fs::remove_dir_all(&work);
-    Ok((png?, job))
+    png
+}
+
+fn is_missing_vulkan_driver(error: &BackendError) -> bool {
+    error.message.contains("driver Vulkan")
 }
 
 /// Why this device does not generate images, or `None` when it does.
@@ -605,7 +602,6 @@ pub(crate) fn random_seed() -> i64 {
 /// returns the text that goes with it.
 pub(crate) fn run_command(
     app: &AppHandle,
-    library_id: &str,
     control: &RequestControl,
     request_id: &str,
     command: &images::ImageCommand,
@@ -616,9 +612,6 @@ pub(crate) fn run_command(
         Some(_) => images::edit_job(&arguments, random_seed())?,
         None => images::generate_job(&arguments, random_seed())?,
     };
-    if let Some(url) = crate::backend_runtime::local_ollama_url(app, library_id) {
-        release_ollama_gpu(&url);
-    }
     let result = generate(app, control, request_id, job, reference.map(|(_, base64)| base64))?;
     Ok(images::command_reply(&result))
 }
@@ -652,6 +645,14 @@ pub(crate) fn find_reference(request_id: &str, name: &str, conversation: &[(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_vulkan_driver_is_run_again() {
+        let missing = notia_backend_core::image_generation::run_error("ggml_vulkan: Vulkan device not found");
+        assert!(is_missing_vulkan_driver(&missing));
+        let memory = notia_backend_core::image_generation::run_error("out of memory");
+        assert!(!is_missing_vulkan_driver(&memory));
+    }
 
     #[test]
     fn a_request_keeps_its_images_until_its_reply_takes_them() {
@@ -722,7 +723,7 @@ mod tests {
         // `/image` of the chat and Telegram: the text goes as written.
         let command = images::parse_image_command("/image 9:16 una manzana roja sobre fondo blanco").expect("command").expect("valid");
         let started = Instant::now();
-        let reply = run_command(&app, "sin-biblioteca", &control, "probe-command", &command, None).expect("command");
+        let reply = run_command(&app, &control, "probe-command", &command, None).expect("command");
         eprintln!("/image 9:16: {:?}", started.elapsed());
         assert_eq!(reply.split(" (semilla").next(), Some("Listo: imagen de 768 × 1344"));
         assert_eq!(take_generated("probe-command").len(), 1);

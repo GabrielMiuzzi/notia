@@ -364,6 +364,13 @@ fn apply_ops(connection: &Connection, owner: &str, ops: &[StoreOp]) -> HealthRes
     Ok(())
 }
 
+/// The meals of Salud logged with a recipe in the last 30 days, for the
+/// answer of a recipe change; empty when Salud cannot be read.
+pub(crate) fn meals_with_recipe(app: &AppHandle, context: &HealthContext, recipe_id: &str) -> Vec<Value> {
+    let (today, _) = local_now();
+    read(app, context, |data| Ok(crate::backend::health::tools::meals_with_recipe(data, recipe_id, today))).unwrap_or_default()
+}
+
 fn read<T>(app: &AppHandle, context: &HealthContext, work: impl FnOnce(&HealthData) -> HealthResult<T>) -> HealthResult<T> {
     let location = location(app, &context.library_id)?;
     let connection = open(app, context, &location)?;
@@ -541,6 +548,18 @@ fn resolve(app: &AppHandle, context: &HealthContext, data: &HealthData, name: &s
         ToolAction::Change(mutation) => Ok(Ready::Mutation(mutation)),
         ToolAction::AiPlan => Ok(Ready::Plan(ai_plan(app, &context.library_id, data, today)?)),
         ToolAction::Meal(request) => resolve_meal(app, context, request, images, hour),
+        ToolAction::Reestimate { id, input, description } => {
+            let (nutrition, _) = estimate(app, &context.library_id, &description, None)?;
+            let input = MealInput {
+                kcal: Some(nutrition.kcal),
+                protein_g: Some(nutrition.protein_g),
+                carbs_g: Some(nutrition.carbs_g),
+                fat_g: Some(nutrition.fat_g),
+                fiber_g: Some(nutrition.fiber_g),
+                ..input
+            };
+            Ok(Ready::Mutation(HealthMutation::SaveMeal { id: Some(id), input }))
+        }
     }
 }
 

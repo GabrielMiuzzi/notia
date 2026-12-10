@@ -13,6 +13,8 @@ export interface MeetingEphemeralChatReplyInput {
   previousMessages: StoredChatMessage[]
   signal: AbortSignal
   onMessageDelta?: (delta: string) => void
+  /** Lo que la IA va pensando, para el recuadro de progreso del hilo. */
+  onThinkingDelta?: (delta: string) => void
   onAgentProgress?: (event: AgentProgressEvent) => void
   /** Show the agent's questions, confirmations and plans in the chat's thread. */
   prompts: Pick<ChatTurnHandlers, 'requestClarification' | 'requestConfirmation' | 'requestExecutionPlanApproval'>
@@ -36,6 +38,7 @@ export async function runMeetingEphemeralChatReply(
     chat: { kind: 'transient', messages: input.previousMessages },
   }, {
     onMessageDelta: input.onMessageDelta,
+    onThinkingDelta: input.onThinkingDelta,
     onAgentProgress: input.onAgentProgress,
     ...input.prompts,
   })

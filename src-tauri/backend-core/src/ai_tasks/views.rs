@@ -145,6 +145,9 @@ fn when(zone: &TimeZone, ms: i64, now_ms: i64) -> String {
 fn phase_label(task: &AiTask) -> String {
     let (done, total) = task.progress();
     match task.status {
+        AiTaskStatus::Planning if task.recovery.is_some() => {
+            format!("Un paso falló: planifica de nuevo lo que falta ({} de {})", task.recoveries, super::MAX_RECOVERIES)
+        }
         AiTaskStatus::Planning => "Armando el plan".to_string(),
         AiTaskStatus::Running => match task.next_work() {
             super::NextWork::Execute(index) => format!("Paso {} de {total}", index + 1),

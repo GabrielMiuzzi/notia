@@ -14,7 +14,7 @@
     }
   },
   "add_agent_thought": {
-    "description": "Guarda sin confirmacion un pensamiento propio y breve en tus notas de trabajo (thoughts.md): algo que observaste, le avisaste, le preguntaste o le propusiste a la persona, o algo que queres seguir. Notia le agrega la fecha y hora. Nunca guarda datos personales (van en add_agent_memory) ni instrucciones de la persona (van en add_agent_rule). Solo guarda el campo requerido; no autoriza ni confirma otras acciones.",
+    "description": "Guarda sin confirmacion un pensamiento propio y breve en tus notas de trabajo (thoughts.md): algo que observaste, le avisaste, le preguntaste o le propusiste a la persona, o algo que queres seguir. Hasta 1000 caracteres: si es más largo se rechaza, así que resumilo antes. Notia le agrega la fecha y hora y devuelve el texto guardado (saved). Nunca guarda datos personales (van en add_agent_memory) ni instrucciones de la persona (van en add_agent_rule). Solo guarda el campo requerido; no autoriza ni confirma otras acciones.",
     "parameters": {
       "type": "object",
       "required": [
@@ -22,7 +22,8 @@
       ],
       "properties": {
         "thought": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 1000
         }
       }
     }
@@ -1687,6 +1688,10 @@
         "boardId": {
           "type": "string",
           "description": "boardId (o nombre) devuelto por get_task_manager_options; sin él, el único tablero o el tablero por defecto."
+        },
+        "titlePrefix": {
+          "type": "string",
+          "description": "Opcional: cuenta por estado los tickets cuyo título empieza con este texto (por ejemplo «Seguimiento»), incluidos los finalizados, y los lista con su estado en titlePrefix."
         }
       }
     }
@@ -1785,7 +1790,7 @@
     }
   },
   "list_finance_movements": {
-    "description": "Lista los movimientos de un mes, incluidos pendientes, confirmados, corregidos y descartados. Usala para localizar el ID antes de corregir, confirmar o descartar. Fuente de verdad: Finanzas local. Devuelve evidencia acotada según sus parámetros y límites; no permite afirmar completitud, escritura ni datos ausentes.",
+    "description": "Lista los movimientos de un mes, incluidos pendientes, confirmados, corregidos y descartados. Usala para localizar el ID antes de corregir, confirmar o descartar. Para verificar un cargo puntual filtrá (query, accountId, categoryId, transactionType, status, minAmount, maxAmount) en lugar de leer el mes entero: matched dice cuántos coinciden y monthTotal cuántos tiene el mes. Fuente de verdad: Finanzas local. Devuelve evidencia acotada según sus parámetros y límites; no permite afirmar completitud, escritura ni datos ausentes.",
     "parameters": {
       "type": "object",
       "required": [
@@ -1795,6 +1800,39 @@
         "month": {
           "type": "string",
           "description": "Mes YYYY-MM."
+        },
+        "query": {
+          "type": "string",
+          "description": "Palabras que tiene que tener la descripción (sin acentos ni mayúsculas), por ejemplo «limpieza facial»."
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Id de la cuenta (origen o destino)."
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Id de la categoría."
+        },
+        "transactionType": {
+          "type": "string",
+          "enum": [
+            "income",
+            "expense",
+            "transfer",
+            "adjustment"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "description": "Estado del movimiento, por ejemplo pending, confirmed o discarded."
+        },
+        "minAmount": {
+          "type": "string",
+          "description": "Importe mínimo (sin signo)."
+        },
+        "maxAmount": {
+          "type": "string",
+          "description": "Importe máximo (sin signo)."
         }
       }
     }
@@ -1849,7 +1887,6 @@
             "movements",
             "services",
             "service_occurrences",
-            "service_occurrence_versions",
             "service_invoices",
             "purchases",
             "salaries",
@@ -1857,16 +1894,35 @@
             "price_history",
             "installment_plans",
             "installments",
-            "savings_reserves",
-            "savings_movements",
-            "savings_exchanges",
             "merchants",
             "artifacts"
           ]
         },
         "month": {
           "type": "string",
-          "description": "Mes YYYY-MM para movimientos, ocurrencias, ahorro y dashboard."
+          "description": "Mes YYYY-MM: obligatorio para accounts, categories y movements; en installments deja solo las cuotas que vencen ese mes."
+        },
+        "planId": {
+          "type": "string",
+          "description": "Solo para installments: las cuotas de ese plan."
+        },
+        "from": {
+          "type": "string",
+          "description": "Fecha YYYY-MM-DD desde la que leer purchases, salaries, credit_card_statements o price_history."
+        },
+        "to": {
+          "type": "string",
+          "description": "Fecha YYYY-MM-DD hasta la que leer purchases, salaries, credit_card_statements o price_history."
+        },
+        "merchantId": {
+          "type": "string"
+        },
+        "productId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string",
+          "description": "Solo para merchants: texto del comercio."
         },
         "period": {
           "type": "string"
@@ -3256,7 +3312,7 @@
     }
   },
   "search_web": {
-    "description": "Busca información pública y actualizada en internet usando una consulta explícitamente pública y sanitizada. Nunca incluyas datos del workspace, memoria, archivos, personas, credenciales o conversaciones. Fuente de verdad: web pública sanitizada. Devuelve evidencia acotada según sus parámetros y límites; no permite afirmar completitud, escritura ni datos ausentes.",
+    "description": "Busca información pública y actualizada en internet con el metabuscador SearXNG configurado, usando una consulta explícitamente pública y sanitizada. Usá domains para limitarla a sitios y freshness para lo reciente. Nunca incluyas datos del workspace, memoria, archivos, personas, credenciales o conversaciones. Fuente de verdad: web pública sanitizada. Devuelve evidencia acotada según sus parámetros y límites; no permite afirmar completitud, escritura ni datos ausentes.",
     "parameters": {
       "type": "object",
       "required": [
@@ -3287,6 +3343,16 @@
             "month",
             "year",
             "any"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "description": "Categoría de SearXNG: general (por defecto), news para noticias recientes, science para papers y fuentes académicas, it para software y tecnología.",
+          "enum": [
+            "general",
+            "news",
+            "science",
+            "it"
           ]
         }
       }
@@ -3769,13 +3835,13 @@
     }
   },
   "get_routine_dashboard": {
-    "description": "Lectura del panel de Rutina del usuario actual: fecha local de hoy, rutinas, tareas/hábitos con categoría, días, notas, estado y racha, progreso de hoy con pendientes, semana actual (total y por rutina), porcentaje de cada semana del mes comparado con el mes pasado, totales del mes, mejor racha, mejor día y rueda de la vida (puntaje 0-10 por categoría vs. mes pasado y metas). Cada tarea trae su orden dentro de su rutina (las rutinas son los momentos del día, en orden). Las tareas eliminadas recientemente vienen solo con includeDeleted (si no, solo deletedTaskCount). Fuente de verdad: SQLite de la biblioteca. Usala antes de modificar para obtener ids.",
+    "description": "Lectura del panel de Rutina del usuario actual: fecha local de hoy, rutinas, tareas/hábitos con categoría, días, notas, estado y racha, progreso de hoy con pendientes, semana actual (total y por rutina), porcentaje de cada semana del mes comparado con el mes pasado, totales del mes, mejor racha, mejor día y rueda de la vida (puntaje 0-10 por categoría vs. mes pasado y metas). Cada tarea trae su orden dentro de su rutina (las rutinas son los momentos del día, en orden). Cada tarea trae today: done (marcada hoy), pending (toca hoy y falta) u off (no toca hoy). Las tareas eliminadas recientemente vienen siempre en deletedTasks (hasta 20, con nombre, rutina y fecha) junto a deletedTaskCount. Fuente de verdad: SQLite de la biblioteca. Usala antes de modificar para obtener ids.",
     "parameters": {
       "type": "object",
       "properties": {
         "includeDeleted": {
           "type": "boolean",
-          "description": "true para incluir deletedTasks, las tareas eliminadas recientemente (para restore_routine_task)."
+          "description": "Obsoleto: deletedTasks viene siempre."
         }
       }
     }
@@ -4346,7 +4412,7 @@
         },
         "attachment": {
           "type": "string",
-          "description": "Nombre de un adjunto del correo, como lo devolvió una lectura anterior en attachments, para leer su texto."
+          "description": "Nombre de un adjunto del correo, como lo devolvió una lectura anterior en attachments, o su número en esa lista (1 es el primero), para leer su texto. Si el correo tiene un solo adjunto, se lee ese."
         }
       }
     }
@@ -4796,13 +4862,10 @@
     "description": "Lee una Tarea IA completa: objetivo, progreso, paso actual, plan con el estado y el agente de cada paso, el informe de cada paso (recortado a 3.000 caracteres salvo el de step), revisiones, lo que espera y el resultado.",
     "parameters": {
       "type": "object",
-      "required": [
-        "task"
-      ],
       "properties": {
         "task": {
           "type": "string",
-          "description": "Id de la tarea (de list_ai_tasks) o su título exacto."
+          "description": "Id de la tarea (de list_ai_tasks) o su título exacto. Dentro de una fase de una Tarea IA se puede omitir: lee esa misma tarea."
         },
         "step": {
           "type": "integer",
@@ -5762,7 +5825,7 @@
     }
   },
   "update_meal": {
-    "description": "Cambia una comida registrada: descripción, categoría, fecha (newDate) o valores; lo que no se manda queda igual. La comida se busca por id, por su descripción o parte de ella (con date para acotar) o, sin meal, es la última cargada (del día date, si lo mandás). Si no hay una sola coincidencia, el error lista candidatas con su id. Requiere confirmación visible.",
+    "description": "Cambia una comida registrada: descripción, categoría, fecha (newDate) o valores; lo que no se manda queda igual. La comida se busca por id, por su descripción o parte de ella, o por palabras de su descripción y su categoría («fideos del almuerzo»), con date para acotar; sin meal es la última cargada (del día date, si lo mandás). Para corregir lo que comió en palabras («era sin queso», «fueron dos huevos, no tres») mandá description sin valores: la IA vuelve a estimar los valores de esa comida. Si no hay una sola coincidencia, el error lista candidatas con su id. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -5780,6 +5843,11 @@
         },
         "name": {
           "type": "string"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Lo que comió en realidad, en palabras, para volver a estimar sus valores con IA. Si mandás kcal o macros, mandan esos valores."
         },
         "category": {
           "type": "string",
@@ -6233,6 +6301,88 @@
       ]
     }
   },
+  "update_gym_workout": {
+    "description": "Cambia un entrenamiento ya guardado en el historial: minutos, fecha (newDate), rutina o las series de sus ejercicios; lo que no se manda queda igual. Con exercises reemplaza la lista entera de ejercicios con sus series. Recalcula calorías, series y volumen y conserva el id. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workout": {
+          "type": "string",
+          "description": "id de list_gym_workouts (o la fecha si ese día hubo uno solo)."
+        },
+        "minutes": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "newDate": {
+          "type": "string",
+          "description": "Nueva fecha AAAA-MM-DD. No puede ser futura."
+        },
+        "routine": {
+          "type": "string",
+          "description": "id de la rutina o su nombre exacto."
+        },
+        "exercises": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "exercise": {
+                "type": "string",
+                "description": "id del ejercicio (de search_gym_exercises) o su nombre exacto."
+              },
+              "sets": {
+                "description": "Lista de series [{weight, reps}] o la cantidad de series iguales (con reps y weight).",
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "weight": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000,
+                          "description": "kg; omitilo en ejercicios con peso corporal."
+                        },
+                        "reps": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 10000,
+                          "description": "Repeticiones, o segundos si el ejercicio es por tiempo."
+                        }
+                      }
+                    },
+                    "maxItems": 20
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  }
+                ]
+              },
+              "reps": {
+                "type": "number",
+                "description": "Repeticiones (o segundos) de cada serie cuando sets es una cantidad."
+              },
+              "weight": {
+                "type": "number",
+                "description": "kg de cada serie cuando sets es una cantidad."
+              }
+            },
+            "required": [
+              "exercise"
+            ]
+          }
+        }
+      },
+      "required": [
+        "workout"
+      ]
+    }
+  },
   "save_gym_exercise": {
     "description": "Crea un ejercicio en Gym/exercises (con name) o cambia su ficha (con exercise). Solo cambia lo que pasás. Para una variante de una ficha que existe (por ejemplo, con disco o con mancuerna en vez de peso corporal), creá una ficha nueva con name, weighted: true y equipment, copiando grupo, músculos y pasos de la original con get_gym_exercise, y usala en la rutina. Requiere confirmación visible.",
     "parameters": {
@@ -6645,6 +6795,78 @@
       },
       "required": [
         "mode"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "list_saved_meetings": {
+    "description": "Lista las reuniones guardadas en la biblioteca (Reuniones anteriores), de la más nueva a la más vieja: id (meeting), fecha, duración, la nota donde quedó y sus hablantes con su id y nombre, contando cuántos siguen sin nombre (Hablante 1, Hablante 2…). La transcripción de cada una está en su nota.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Texto que tiene que aparecer en el título o en lo que se dijo (opcional)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Cuántas reuniones traer (10 si no se indica)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "identify_meeting_speakers": {
+    "description": "Nombra a los hablantes sin nombre (Hablante 1, Hablante 2…) de una reunión: la abierta en Meeting o una guardada (meeting = su id de list_saved_meetings). Notia busca en la conversación quién es cada uno (alguien se presenta o le dan la palabra por su nombre), como el repaso automático, y guarda los nombres en la reunión y en su nota (salvo que la persona la haya editado). Responde los nombres que encontró y los hablantes que siguen sin nombre, que no hay que inventar. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "meeting": {
+          "type": "string",
+          "description": "Id de la reunión guardada (de list_saved_meetings). Sin él, la reunión abierta en Meeting."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "rename_meeting_speakers": {
+    "description": "Pone los nombres que ya sabés (porque te los dijo la persona) a los hablantes de una reunión: la abierta en Meeting o una guardada (meeting = su id de list_saved_meetings). Para buscarlos en la conversación usá identify_meeting_speakers. Cambia el nombre en toda la reunión y vuelve a escribir su nota guardada, salvo que la persona la haya editado. Cada hablante se indica por su id (speaker-1) o por su nombre actual (Hablante 1). Hasta 20 por llamada. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "meeting": {
+          "type": "string",
+          "description": "Id de la reunión guardada (de list_saved_meetings). Sin él, la reunión abierta en Meeting."
+        },
+        "speakers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "description": "Los hablantes y su nombre.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "speaker": {
+                "type": "string",
+                "description": "Id del hablante (speaker-1) o su nombre actual (Hablante 1)."
+              },
+              "name": {
+                "type": "string",
+                "description": "El nombre real (1 a 60 caracteres)."
+              }
+            },
+            "required": [
+              "speaker",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "speakers"
       ],
       "additionalProperties": false
     }
@@ -7693,6 +7915,128 @@
         "step": {
           "type": "integer",
           "description": "Número del paso al que se refiere; sin step vale para toda la tarea."
+        }
+      }
+    }
+  },
+  "wiki_list_pages": {
+    "description": "Lista las páginas de esta wiki en el orden de lectura: ruta, título, carpeta, si está publicada (published) o es un borrador, y si tiene cambios pendientes de Merge (pendingChanges). También devuelve las carpetas de la wiki (folders), donde se crean páginas. No lee el texto: para eso, wiki_read_page.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  "wiki_read_page": {
+    "description": "Lee una página de esta wiki: su título, si está publicada, si tiene cambios pendientes y su cuerpo en Markdown (content), sin el frontmatter, que conserva la wiki. Si tiene una versión pendiente, devuelve esa, que es la que el Owner está editando. Usala antes de opinar sobre una página o cambiarla.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Ruta de la página tal como la da wiki_list_pages (por ejemplo «Wiki/Guía/instalar.md»)."
+        }
+      }
+    }
+  },
+  "wiki_search": {
+    "description": "Busca palabras en los títulos y el texto de las páginas de esta wiki (incluidos los borradores y los cambios pendientes) y devuelve las páginas que las tienen, con un fragmento de cada una. Para leer una entera, wiki_read_page.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Las palabras a buscar."
+        }
+      }
+    }
+  },
+  "wiki_edit_page": {
+    "description": "Cambia partes de una página de esta wiki con reemplazos exactos, en orden: cada oldText tiene que aparecer una sola vez en el cuerpo de la página (copialo tal cual de wiki_read_page, con texto de alrededor si hace falta para que sea único) y se cambia por newText. Para agregar texto, reemplazá un fragmento por ese fragmento más lo nuevo; para borrar, newText vacío. Pide confirmación al Owner con cada cambio. En una página publicada el cambio queda pendiente hasta que el Owner haga Merge; en un borrador se guarda en la página.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "edits"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Ruta de la página tal como la da wiki_list_pages (por ejemplo «Wiki/Guía/instalar.md»)."
+        },
+        "edits": {
+          "type": "array",
+          "description": "Los reemplazos, de 1 a 50, en orden.",
+          "items": {
+            "type": "object",
+            "required": [
+              "oldText",
+              "newText"
+            ],
+            "properties": {
+              "oldText": {
+                "type": "string",
+                "description": "Texto exacto y único del cuerpo de la página."
+              },
+              "newText": {
+                "type": "string",
+                "description": "Texto que lo reemplaza; vacío para borrarlo."
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "wiki_write_page": {
+    "description": "Reescribe el cuerpo entero de una página de esta wiki con content (Markdown, empezando por su título «# …»). El frontmatter lo conserva la wiki: no lo escribas. Usalo para reescrituras completas o reorganizaciones; para cambios puntuales, wiki_edit_page. Pide confirmación al Owner. En una página publicada el cambio queda pendiente hasta Merge.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "content"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Ruta de la página tal como la da wiki_list_pages (por ejemplo «Wiki/Guía/instalar.md»)."
+        },
+        "content": {
+          "type": "string",
+          "description": "El cuerpo completo nuevo de la página, en Markdown, sin frontmatter."
+        }
+      }
+    }
+  },
+  "wiki_create_page": {
+    "description": "Crea una página nueva en una carpeta de esta wiki (una de folders de wiki_list_pages o una carpeta de sus páginas), con title y, si querés, su cuerpo en content (Markdown sin frontmatter). Nace como borrador: los lectores no la ven hasta que el Owner la publique. Con after (la ruta de otra página) queda en el orden de lectura justo después de esa. Pide confirmación al Owner. Devuelve su ruta.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "folder",
+        "title"
+      ],
+      "properties": {
+        "folder": {
+          "type": "string",
+          "description": "Carpeta de la wiki donde va la página."
+        },
+        "title": {
+          "type": "string",
+          "description": "Título de la página; también da su nombre de archivo."
+        },
+        "content": {
+          "type": "string",
+          "description": "Cuerpo de la página en Markdown, sin frontmatter. Sin «# título» al comienzo, la wiki lo agrega."
+        },
+        "after": {
+          "type": "string",
+          "description": "Ruta de la página que la precede en el orden de lectura."
         }
       }
     }

@@ -298,6 +298,16 @@ pub struct AgentRequest {
     /// of their life or wants to chat. A resumed run keeps it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conversational: bool,
+    /// Optional parts of the system prompt the routing call chose for the
+    /// run (see `prompt::optional_contexts`); `None` reads them all. A
+    /// resumed run keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_contexts: Option<Vec<String>>,
+    /// The chat of the app the request comes from (its logical path), when
+    /// it is a saved chat: an AI task the request creates writes there how
+    /// it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_chat: Option<String>,
     /// `prompt_name` is the agent that must answer: the routing call does
     /// not pick another (each agent's run in a chat with several agents).
     /// Otherwise the routing call may choose the agent among `.agent/promps`
@@ -544,6 +554,9 @@ pub struct ConfirmationDecision {
     /// with what the person proposes instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// Nobody answered before the confirmation timed out (not accepted).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -846,6 +859,8 @@ mod tests {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            prompt_contexts: None,
+            origin_chat: None,
             fixed_prompt: false,
             ai_task: None,
             workflow_node: None,
@@ -968,7 +983,7 @@ mod tests {
                     generation: 1,
                 },
                 last_event_sequence: 4,
-                decision: ResumeDecision::Confirmation(ConfirmationDecision {
+                decision: ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
                     operation_id: "operation-1".into(),
                     accepted: true,
                     hunk_ids: Vec::new(),

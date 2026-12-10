@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useRef, useState, type ComponentType, type DragEvent, type MouseEvent } from 'react'
-import { AppWindow, ChevronLeft, ChevronRight, Combine, Moon, PanelLeft, PanelRight, Sun, X } from 'lucide-react'
+import { AppWindow, ChevronLeft, ChevronRight, Combine, PanelLeft, PanelRight, X } from 'lucide-react'
 import { startWindowDragging, startWindowDraggingWithRestore } from '../../services/window/windowRuntime'
 import type { NotiaIconAction } from '../../types/notia'
 import { NotiaButton } from '../common/NotiaButton'
 import { useAppSelector } from '../../store/hooks'
 import { selectIsSidebarOpen, selectIsRightChatPanelOpen, selectIsForeignTabDragActive, selectWindowTabsMode } from '../../features/ui/uiSelectors'
 import { selectTheme } from '../../features/preferences/preferencesSelectors'
+import { nextThemeLabel } from '../../services/preferences/themeStorage'
+import { NextThemeIcon } from '../common/NextThemeIcon'
 import { selectActiveTabPath, selectTitleBarTabs } from '../../features/documents/documentsSelectors'
 import { useNotiaAction } from '../../context/notiaActions/useNotiaAction'
 import { WINDOW_TAB_DRAG_TYPE } from '../../services/window/windowTabsRuntime'
@@ -54,8 +56,7 @@ function WindowTitleBarComponent({
   const [isTabsOverflowing, setIsTabsOverflowing] = useState(false)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(false)
-  const ThemeIcon = theme === 'dark' ? Sun : Moon
-  const themeLabel = theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'
+  const themeLabel = nextThemeLabel(theme)
   const sidebarLabel = isSidebarOpen ? 'Ocultar explorador' : 'Mostrar explorador'
   const rightPanelLabel = isRightPanelOpen ? 'Ocultar asistente' : 'Mostrar asistente'
   const blockingSelector =
@@ -392,7 +393,7 @@ function WindowTitleBarComponent({
             aria-label={themeLabel}
             onClick={onToggleTheme}
           >
-            <ThemeIcon size={16} strokeWidth={1.75} />
+            <NextThemeIcon theme={theme} size={16} strokeWidth={1.75} />
           </NotiaButton>
           <NotiaButton
             size="icon"

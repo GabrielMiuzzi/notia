@@ -12,6 +12,8 @@ export interface WorkflowChatReplyInput {
   previousMessages: StoredChatMessage[]
   signal: AbortSignal
   onMessageDelta?: (delta: string) => void
+  /** Lo que la IA va pensando, para el recuadro de progreso del hilo. */
+  onThinkingDelta?: (delta: string) => void
   /** Las confirmaciones de save_agent_script y save_workflow, en el hilo. */
   prompts: Pick<ChatTurnHandlers, 'requestClarification' | 'requestConfirmation' | 'requestExecutionPlanApproval'>
 }
@@ -32,6 +34,7 @@ export async function runWorkflowChatReply(input: WorkflowChatReplyInput): Promi
     chat: { kind: 'transient', messages: input.previousMessages },
   }, {
     onMessageDelta: input.onMessageDelta,
+    onThinkingDelta: input.onThinkingDelta,
     ...input.prompts,
   })
   if (input.signal.aborted) turn.abort()

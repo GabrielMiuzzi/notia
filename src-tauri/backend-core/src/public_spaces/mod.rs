@@ -4,6 +4,7 @@
 //! shows, its automatic index, the page HTML and the search.
 
 pub mod editing;
+pub mod assistant;
 pub mod index;
 pub mod render;
 pub mod search;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useAppSelector } from '../../../store/hooks'
 import { selectTheme } from '../../../features/preferences/preferencesSelectors'
+import { themeShellClass } from '../../../services/preferences/themeStorage'
 import { selectSelectedLibraryId } from '../../../features/library/librarySelectors'
 import { useLibraryCatalogPersistence } from '../hooks/useLibraryCatalogPersistence'
 import { hasHostWindow } from '../../../services/window/windowRuntime'
@@ -54,7 +55,7 @@ export function AppAuthGate({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(APP_AUTH_CHANGED_EVENT, handle)
   }, [check, selectedLibraryId])
 
-  const shellClass = `notia-app-shell ${theme === 'dark' ? 'notia-theme-dark' : 'notia-theme-light'}`
+  const shellClass = `notia-app-shell ${themeShellClass(theme)}`
   // A status of another library than the selected one is being checked
   // again; meanwhile an open app stays mounted (its tabs are kept).
   const stale = Boolean(status && selectedLibraryId !== null && status.libraryId !== selectedLibraryId)

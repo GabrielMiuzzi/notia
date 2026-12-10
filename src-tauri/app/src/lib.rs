@@ -10,8 +10,10 @@ pub mod registry;
 #[cfg(not(target_os = "ios"))]
 pub mod server;
 
+mod async_wait;
 pub mod backend;
-pub mod backend_ollama;
+pub mod backend_ai;
+pub mod backend_opencode;
 mod backend_runtime;
 pub mod backend_tauri;
 mod backup;
@@ -119,7 +121,6 @@ mod dto {
     pub mod speech;
 }
 mod filesystem;
-mod mobile_ai_bridge;
 mod mobile_biometric;
 mod mobile_continuity;
 mod mobile_directory_picker;
@@ -132,6 +133,8 @@ mod task_manager_publication_source;
 mod task_manager_store;
 mod services {
     pub mod ai_service;
+    pub mod opencode_service;
+    pub mod web_search_service;
     pub mod bluetooth_service;
     #[cfg(all(feature = "bluetooth", not(any(target_os = "android", target_os = "ios"))))]
     pub mod coldpass_secure_link;
@@ -262,7 +265,6 @@ pub fn startup_hooks() -> Vec<TauriPlugin> {
     }
     hooks.extend([
         database::init(),
-        mobile_ai_bridge::init(),
         mobile_continuity::init(),
         mobile_biometric::init(),
         mobile_directory_picker::init(),

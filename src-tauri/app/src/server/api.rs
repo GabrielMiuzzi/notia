@@ -24,8 +24,9 @@
 //! - `GET /api/events[?since=N]` (WebSocket): every event of the
 //!   application as `{ seq, event, payload }`.
 //! - `POST /api/browser/*` and `POST /api/meeting-call/*`: the ColdPass
-//!   and NotIA Chrome extensions (`browser`, `meeting_call`), also over
-//!   plain HTTP from this same computer.
+//!   and NotIA Chrome extensions (`browser`, `meeting_call`), without a
+//!   sign-in and only from this computer or the same local network
+//!   (`extension`), also over plain HTTP.
 //! - Anything else: files of the interface, when the server has them.
 
 use std::collections::HashMap;
@@ -120,11 +121,6 @@ pub(crate) struct ApiServer {
     pub(crate) server_dir: Option<PathBuf>,
     pub(crate) stop: super::stop::StopSignal,
     sessions: Mutex<HashMap<String, Instant>>,
-    /// Vaults the ColdPass extension opened (Host mode).
-    #[cfg(not(target_os = "android"))]
-    browser: crate::coldpass::BrowserVaults,
-    /// Sessions of the NotIA extension (Host mode).
-    call_sessions: extension::ExtensionSessions,
     rates: Mutex<RateWindows>,
     connections: AtomicUsize,
     /// The daemon's token (`ServerKind::Local`).
@@ -151,9 +147,6 @@ impl ApiServer {
             server_dir,
             stop: super::stop::StopSignal::default(),
             sessions: Mutex::new(HashMap::new()),
-            #[cfg(not(target_os = "android"))]
-            browser: crate::coldpass::BrowserVaults::default(),
-            call_sessions: extension::ExtensionSessions::default(),
             rates: Mutex::new(RateWindows::default()),
             connections: AtomicUsize::new(0),
             local_token: None,
@@ -294,9 +287,8 @@ fn serve_connection(stream: TcpStream, server: &ApiServer, tls: Arc<ServerConfig
     let mut first_byte = [0_u8; 1];
     let is_tls = matches!(stream.peek(&mut first_byte), Ok(1)) && first_byte[0] == 22;
     if !is_tls {
-        let loopback = stream.peer_addr().is_ok_and(|address| address.ip().is_loopback());
-        if loopback {
-            serve_loopback_plain(stream, server, &peer);
+        if extension::peer_is_local(&peer) {
+            serve_local_plain(stream, server, &peer);
         } else {
             serve_http_redirect(stream);
         }
@@ -311,11 +303,11 @@ fn serve_connection(stream: TcpStream, server: &ApiServer, tls: Arc<ServerConfig
     serve_request(StreamOwned::new(connection, stream), &raw, server, &peer);
 }
 
-/// Plain HTTP from this same computer: the routes of the extensions are
-/// served (the traffic never leaves the machine, and Chrome does not let an
-/// extension reach a self-signed HTTPS address); anything else is sent to
-/// HTTPS as from any other address.
-fn serve_loopback_plain(mut stream: TcpStream, server: &ApiServer, peer: &str) {
+/// Plain HTTP from this computer or the local network: the routes of the
+/// extensions are served (Chrome does not let an extension reach a
+/// self-signed HTTPS address); anything else is sent to HTTPS as from any
+/// other address.
+fn serve_local_plain(mut stream: TcpStream, server: &ApiServer, peer: &str) {
     let response = match read_http_request_limited(&mut stream, MAX_BROWSER_REQUEST_BYTES) {
         Ok(request) => match request_line_parts(&request) {
             #[cfg(not(target_os = "android"))]
@@ -654,8 +646,6 @@ fn owner_password_flow(path: &str, body: &[u8], server: &ApiServer, peer: &str) 
         _ => crate::app_auth::host_change_password(&server.app, &text("username"), &text("current"), &text("new")).inspect(|_| {
             // Sessions opened with the old password end.
             server.close_all_sessions();
-            server.browser.close_all();
-            server.call_sessions.close_all();
         }),
     };
     match result {

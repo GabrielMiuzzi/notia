@@ -19,6 +19,9 @@ pub enum BackendScope {
     TaskManager,
     Graph,
     Finance,
+    /// The Owner's assistant of a public space's wiki: only that wiki's
+    /// pages, through its own tools.
+    Wiki,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

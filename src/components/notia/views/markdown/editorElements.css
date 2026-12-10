@@ -405,6 +405,12 @@
 .notia-markdown-editor-root .milkdown .milkdown-table-block :is(th, td) {
   white-space: normal;
   overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+/* An address or code without spaces breaks before it widens the table (as on the wiki). */
+.notia-markdown-editor-root .milkdown .milkdown-table-block :is(th, td) :is(a, code) {
+  overflow-wrap: anywhere;
 }
 
 .notia-markdown-editor-root .milkdown .milkdown-table-block :is(th, td):not([data-colwidth]) {
