@@ -40,7 +40,7 @@ interface SettingsSectionMeta {
 }
 
 export const SETTINGS_SECTION_META: Record<SettingsSection, SettingsSectionMeta> = {
-  General: { description: 'Versión, dispositivo y biblioteca activa.', icon: Info, keywords: 'version plataforma' },
+  General: { description: 'Versión, dispositivo y biblioteca activa.', icon: Info, keywords: 'version plataforma ubicacion gps mapa telefono celular dispositivo' },
   Contextos: { description: 'Etiquetas que cada nota declara en su propiedad contexto. El color se usa en Graph View.', icon: Tag, keywords: 'tags color etiqueta' },
   Clima: { description: 'Lugar del pronóstico del Inicio y del asistente.', icon: CloudSun, keywords: 'tiempo pronostico ciudad lugar temperatura open-meteo' },
   Usuarios: { description: 'Quién entra a la biblioteca activa, con qué rol y qué contextos ve.', icon: Users, keywords: 'contraseña password permisos' },

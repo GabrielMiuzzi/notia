@@ -238,22 +238,35 @@ async fn follow_local_changes(app: AppHandle, generation: u64) {
 /// Learns of the host's changes as they happen: `GET /api/sync/wait`
 /// answers when the host changed something (or after a while without
 /// changes), and a change starts a sync. While it works, the monitor only
-/// checks now and then.
+/// checks now and then. The same answer says when the host asked its phones
+/// for their location: a phone that shares it sends a fix at once.
 async fn follow_host_changes(app: AppHandle, generation: u64) {
     let mut known: Option<u64> = None;
+    let mut known_requests: Option<u64> = None;
     while current_generation(&app) == generation {
         if !link_ready(&app) {
             set_pushing(&app, false);
             wait_for_wake(&app, generation, Duration::from_secs(5), false).await;
             continue;
         }
-        let path = match known {
-            Some(revision) => format!("/api/sync/wait?after={revision}&holdMs={PUSH_HOLD_MS}"),
-            None => "/api/sync/wait?holdMs=0".to_string(),
+        let path = match (known, known_requests) {
+            (Some(revision), Some(requests)) => {
+                format!("/api/sync/wait?after={revision}&locationRequests={requests}&holdMs={PUSH_HOLD_MS}")
+            }
+            (Some(revision), None) => format!("/api/sync/wait?after={revision}&holdMs={PUSH_HOLD_MS}"),
+            (None, _) => "/api/sync/wait?holdMs=0".to_string(),
         };
         let reply = request_json(&app, Method::GET, &path, None, PUSH_TIMEOUT).await;
         let revision = match reply {
-            Ok(reply) if reply.status == 200 => reply.body.get("revision").and_then(Value::as_u64),
+            Ok(reply) if reply.status == 200 => {
+                // An older host does not count the requests.
+                let requests = reply.body.get("locationRequests").and_then(Value::as_u64);
+                if known_requests.is_some_and(|known| Some(known) != requests) {
+                    crate::device_location::answer_request(&app);
+                }
+                known_requests = requests;
+                reply.body.get("revision").and_then(Value::as_u64)
+            }
             // An older host without the route: the monitor's checks remain.
             Ok(reply) if reply.status == 404 => {
                 set_pushing(&app, false);

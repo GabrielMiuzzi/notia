@@ -1,8 +1,8 @@
-use super::context::{BackendChannel, BackendRequestContext, PersistencePolicy};
+use super::context::{BackendChannel, BackendRequestContext, BackendScope, PersistencePolicy};
 use super::error::BackendError;
 use super::ports::{
     load_biography_for_context, load_memory_for_context, load_people_for_context, load_prompt_for_context, load_rules_for_context,
-    load_skills_for_context, load_talk_for_context, load_thoughts_for_context, load_words_for_context, synchronize_default_prompt_for_context,
+    load_skills_for_context, load_wiki_rules_for_context, load_talk_for_context, load_thoughts_for_context, load_words_for_context, synchronize_default_prompt_for_context,
     AgentSkill, AgentStateRepository,
 };
 
@@ -336,6 +336,19 @@ pub fn load_prompt_parts(
     )
 }
 
+/// The rules of a turn of a wiki's chat: the default rules and the wiki's
+/// own, which the Owner writes in its note; the library's `rules.md` is not
+/// read, as the wiki's note takes its place.
+pub fn wiki_rules(default_rules: &str, wiki: Option<String>) -> Option<String> {
+    let default_rules = default_rules.trim();
+    let wiki = wiki.as_deref().map(str::trim).filter(|rules| !rules.is_empty());
+    let Some(wiki) = wiki else {
+        return (!default_rules.is_empty()).then(|| default_rules.to_string());
+    };
+    let own = format!("Reglas de esta wiki (las escribió su Owner; en este chat ocupan el lugar de las reglas de la biblioteca y valen por encima de la guía de estilo):\n{wiki}");
+    Some(if default_rules.is_empty() { own } else { format!("{default_rules}\n\n{own}") })
+}
+
 pub fn load_prompt_parts_with_request(
     state: &dyn AgentStateRepository,
     context: &BackendRequestContext,
@@ -361,9 +374,13 @@ pub fn load_prompt_parts_with_request(
         )
     } else {
         let custom = load_prompt_for_context(state, context, &request.prompt_name)?;
-        let rules = load_rules_for_context(state, context)?.or_else(|| {
-            (!request.default_rules.trim().is_empty()).then(|| request.default_rules.clone())
-        });
+        let rules = if context.scope == BackendScope::Wiki {
+            wiki_rules(&request.default_rules, load_wiki_rules_for_context(state, context)?)
+        } else {
+            load_rules_for_context(state, context)?.or_else(|| {
+                (!request.default_rules.trim().is_empty()).then(|| request.default_rules.clone())
+            })
+        };
         let skills = load_skills_for_context(state, context)?;
         (custom, rules, skills)
     };
@@ -555,6 +572,11 @@ mod tests {
             Ok(Some("rules".into()))
         }
 
+        fn load_wiki_rules(&self, _: &str, request_id: &str) -> Result<Option<String>, BackendError> {
+            self.calls.lock().expect("lock").push("wiki rules".into());
+            Ok((request_id == "request-1").then(|| "- Ejercicios al final.".into()))
+        }
+
         fn load_thoughts(&self, _: &str) -> Result<Option<String>, BackendError> {
             self.calls.lock().expect("lock").push("thoughts".into());
             Ok(Some("<!-- NOTIA_AGENT_THOUGHTS_VERSION:1 -->\n\n- [2026-09-27 10:00] thought".into()))
@@ -665,5 +687,30 @@ mod tests {
         assert!(parts.memory.is_none() && parts.thoughts.is_none() && parts.biography.is_none() && parts.talk.is_none());
         assert!(parts.people.is_none() && parts.words.is_none());
         assert!(state.calls.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn a_wiki_turn_follows_the_wiki_rules_instead_of_the_library_rules() {
+        let state = State::default();
+        let mut wiki = context(PersistencePolicy::EphemeralNoMemory);
+        wiki.scope = BackendScope::Wiki;
+        let request = PromptLoadRequest {
+            prompt_name: "default.md".into(),
+            default_prompt: "base".into(),
+            default_rules: "embedded rules".into(),
+            synchronize_default_prompt: false,
+        };
+        let parts = load_prompt_parts_with_request(&state, &wiki, &request).expect("wiki prompt loads");
+        let rules = parts.rules.as_deref().expect("rules");
+        assert!(rules.starts_with("embedded rules\n\nReglas de esta wiki"));
+        assert!(rules.ends_with("- Ejercicios al final."));
+        assert_eq!(state.calls.lock().expect("lock").as_slice(), ["wiki rules", "skills"]);
+
+        // A wiki without rules keeps the default ones, never the library's.
+        wiki.request_id = "request-2".into();
+        let parts = load_prompt_parts_with_request(&state, &wiki, &request).expect("wiki prompt loads");
+        assert_eq!(parts.rules.as_deref(), Some("embedded rules"));
+        assert_eq!(wiki_rules("", Some("  ".into())), None);
+        assert!(wiki_rules("", Some("- Una.".into())).expect("rules").starts_with("Reglas de esta wiki"));
     }
 }

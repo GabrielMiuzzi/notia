@@ -1269,6 +1269,11 @@ pub(crate) fn task_manager_execute_for_publication(
             crate::device_preferences::editor_preferences_view(payload.get("preferences").unwrap_or(&Value::Null)),
             false,
         )),
+        // The image of an SVG block of the ticket's editor: no file.
+        "markdown_svg_prepare" => {
+            let payload = serde_json::from_value(payload.clone()).map_err(|_| BackendError::invalid_input("El bloque SVG pedido no es válido."))?;
+            Ok((json!(crate::markdown_svg::markdown_svg_prepare(payload)?), false))
+        }
         // The note's `pageMode` property: a change of the text, no file.
         "markdown_set_page_mode" => {
             let payload = serde_json::from_value(payload.clone())

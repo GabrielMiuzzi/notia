@@ -794,6 +794,115 @@ pre.ps-code code {
   color: var(--ps-danger);
 }
 
+/* SVG blocks (```svg still, ```svg-animated with SMIL): an image, as in the editor. */
+
+.ps-svg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 20px 0;
+  padding: 18px 16px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  background: var(--ps-panel);
+}
+
+.ps-svg img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.ps-svg img[data-fluid='true'] {
+  width: 100%;
+}
+
+.ps-svg-stage {
+  width: 100%;
+  overflow: hidden;
+  contain: paint;
+}
+
+.ps-svg img[hidden] {
+  display: none;
+}
+
+.ps-svg-controls {
+  display: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ps-svg[data-svg-live='on'] .ps-svg-controls {
+  display: flex;
+}
+
+.ps-svg-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 8px;
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ps-svg-control > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ps-svg-control svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ps-svg[data-svg-state='playing'] [data-svg-when='paused'],
+.ps-svg[data-svg-state='paused'] [data-svg-when='playing'] {
+  display: none;
+}
+
+.ps-svg-control:hover:not(:disabled),
+.ps-svg-control[aria-pressed='true'] {
+  border-color: var(--ps-accent);
+  color: var(--ps-accent);
+}
+
+.ps-svg-control:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ps-svg-control:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .ps-svg-control {
+    min-height: 44px;
+  }
+}
+
+.ps-svg-error {
+  color: var(--ps-danger);
+}
+
+
 /* Tasks: the editor's boxes, teal when done, and a done task struck through. */
 
 .ps-article-body li:has(> .ps-task, > p:first-child > .ps-task) {
@@ -1919,11 +2028,34 @@ pre.ps-mermaid.ps-diagram-error::before {
   color: var(--ps-warning);
 }
 
-.ps-nav-link--draft::after {
-  content: " · sin publicar";
-  font-size: 11px;
-  font-weight: 400;
-  opacity: 0.8;
+/* The Owner's tags: a page, or one inside a folder or group, waits for
+   Merge or to be published. */
+.ps-nav-tags {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 3px;
+  max-width: 50%;
+  padding-right: 4px;
+}
+
+.ps-nav-tag {
+  --ps-tag: var(--ps-warning);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-tag) var(--ps-tint), transparent);
+  color: var(--ps-tag);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.ps-nav-tag[data-tag="merge"] {
+  --ps-tag: var(--ps-info);
 }
 
 .ps-nav-group-head {
@@ -1934,6 +2066,8 @@ pre.ps-mermaid.ps-diagram-error::before {
 }
 
 .ps-nav-group-head .ps-nav-group-title {
+  flex: 1;
+  min-width: 0;
   margin-bottom: 0;
 }
 
@@ -2273,6 +2407,227 @@ pre.ps-mermaid.ps-diagram-error::before {
   gap: 8px;
 }
 
+/* The Owner's metrics of the wiki's readers, in a page of their own: tiles
+   with the totals and tables, which scroll sideways on a narrow screen. The
+   page takes the column of «En esta página», which it does not have. */
+@media (min-width: 1280px) {
+  .ps-root[data-view="metrics"] .ps-layout {
+    grid-template-columns: 288px minmax(0, 1fr);
+  }
+
+  .ps-root[data-view="metrics"] .ps-aside {
+    display: none;
+  }
+}
+
+.ps-metrics-page {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+}
+
+.ps-metrics-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ps-metrics-title {
+  margin: 0;
+  font-size: 28px;
+}
+
+.ps-metrics-intro {
+  margin: 0;
+  color: var(--ps-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.ps-metrics-toggle[aria-current="page"] {
+  border-color: color-mix(in srgb, var(--ps-accent) 45%, var(--ps-hairline));
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  color: var(--ps-accent);
+}
+
+.ps-metrics-devices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.ps-metrics-search {
+  max-width: 360px;
+}
+
+.ps-metrics-search input {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ps-metrics-note {
+  min-width: 160px;
+}
+
+.ps-metrics-note span {
+  display: block;
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+/* A visible button, also for a finger: no hover needed. */
+.ps-metrics-note-button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .ps-metrics-note-button {
+    min-height: 44px;
+  }
+}
+
+.ps-field textarea {
+  padding: 10px 12px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+  color: var(--ps-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.ps-field textarea:focus {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+
+.ps-metrics-toggle {
+  gap: 6px;
+}
+
+.ps-metrics-toggle svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.ps-metrics {
+  display: grid;
+  gap: 24px;
+}
+
+.ps-metrics-tiles {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.ps-metrics-tile {
+  padding: 12px 14px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+}
+
+.ps-metrics-tile dt {
+  color: var(--ps-muted);
+  font-size: 13px;
+}
+
+.ps-metrics-tile dd {
+  margin: 4px 0 0;
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-metrics-section {
+  display: grid;
+  gap: 8px;
+}
+
+.ps-metrics-heading {
+  margin: 0;
+  font-size: 18px;
+}
+
+.ps-metrics-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+}
+
+.ps-metrics-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.ps-metrics-table th,
+.ps-metrics-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ps-hairline);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.ps-metrics-table th {
+  color: var(--ps-muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ps-metrics-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ps-metrics-table td:nth-child(n + 3) {
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-metrics-table code {
+  font-family: var(--ps-mono);
+  font-size: 13px;
+  color: var(--ps-muted);
+}
+
+.ps-metrics-coverage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ps-metrics-coverage small {
+  color: var(--ps-muted);
+}
+
+.ps-metrics-bar {
+  flex: none;
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  overflow: hidden;
+}
+
+.ps-metrics-bar span {
+  display: block;
+  height: 100%;
+  background: var(--ps-accent);
+}
+
 /* Moving pages in the Owner's index: a grip on each page, where a drag
    starts (a finger on it does not scroll the index), and a line or a frame
    where the page would go. */
@@ -2292,7 +2647,7 @@ pre.ps-mermaid.ps-diagram-error::before {
   opacity: 0.55;
 }
 
-/* Folders do not move: their titles line up with the pages'. */
+/* A row without a grip: its title lines up with the others'. */
 .ps-nav-grip-space {
   flex: none;
   width: 22px;
@@ -2300,6 +2655,7 @@ pre.ps-mermaid.ps-diagram-error::before {
 }
 
 .ps-nav-row:hover .ps-nav-grip,
+.ps-nav-group-head:hover .ps-nav-grip,
 .ps-nav-grip:focus-visible {
   opacity: 1;
 }
@@ -2327,7 +2683,8 @@ pre.ps-mermaid.ps-diagram-error::before {
   -webkit-user-select: none;
 }
 
-.ps-nav-row[data-dragging] {
+.ps-nav-row[data-dragging],
+.ps-nav-group-head[data-dragging] {
   opacity: 0.45;
 }
 
@@ -2341,6 +2698,10 @@ pre.ps-mermaid.ps-diagram-error::before {
 
 .ps-nav-group-head[data-drop="before"] {
   box-shadow: inset 0 2px 0 var(--ps-accent);
+}
+
+.ps-nav-group-head[data-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--ps-accent);
 }
 
 .ps-nav-row[data-drop="inside"],
@@ -2500,11 +2861,13 @@ pre.ps-mermaid.ps-diagram-error::before {
 
 @media (max-width: 599px) {
   .ps-chat-toggle-label,
+  .ps-metrics-toggle-label,
   .ps-account-badge {
     display: none;
   }
 
-  .ps-chat-toggle {
+  .ps-chat-toggle,
+  .ps-metrics-toggle {
     padding: 0 10px;
   }
 

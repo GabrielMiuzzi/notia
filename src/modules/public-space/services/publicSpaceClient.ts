@@ -16,6 +16,10 @@ export interface PublicNavEntry {
   folder?: string | null
   /** Owner only: the note behind the entry, the one dragged to move it. */
   path?: string | null
+  /** Owner only: the page, or one inside the folder, is not published yet. */
+  unpublished?: boolean
+  /** Owner only: the page, or one inside the folder, has changes waiting for Merge. */
+  merge?: boolean
 }
 
 export interface PublicNavGroup {
@@ -23,6 +27,10 @@ export interface PublicNavGroup {
   entries: PublicNavEntry[]
   /** Owner only: the subfolder of the group; `null` for the loose pages. */
   folder?: string | null
+  /** Owner only: a page of the group is not published yet. */
+  unpublished?: boolean
+  /** Owner only: a page of the group has changes waiting for Merge. */
+  merge?: boolean
 }
 
 export interface PublicSpace {
@@ -119,6 +127,118 @@ export async function searchSpace(query: string, signal?: AbortSignal): Promise<
 // The Owner
 // ---------------------------------------------------------------------------
 
+/** Where readers read from, as their browsers' time zones tell. */
+export interface WikiMetricsPlace {
+  /** ISO 3166-1 alpha-2; `null` when the time zone names no country. */
+  country: string | null
+  /** The provinces the time zone covers (Argentina). */
+  region: string | null
+  visitors: number
+  visits: number
+}
+
+export interface WikiMetricsReader {
+  /** The reader's random id, to write their note. */
+  id: string
+  /** The start of the id: what tells the reader apart. */
+  tag: string
+  /** What the Owner wrote of the reader. */
+  note: string | null
+  country: string | null
+  region: string | null
+  /** «Teléfono», «Tableta» or «Computadora». */
+  device: string | null
+  system: string | null
+  browser: string | null
+  visits: number
+  /** Milliseconds since the epoch. */
+  firstSeen: number
+  lastSeen: number
+  /** Published pages the reader opened. */
+  pagesRead: number
+  /** `pagesRead` over the published pages, 0–100. */
+  coverage: number
+}
+
+/** Readers and visits under a label («Teléfono», «Android», «Chrome»…). */
+export interface WikiMetricsCount {
+  label: string
+  visitors: number
+  visits: number
+}
+
+/** The wiki's readers, counted by the server (the Owner's computer is not). */
+export interface WikiMetrics {
+  visitors: number
+  visits: number
+  pageCount: number
+  averageCoverage: number
+  places: WikiMetricsPlace[]
+  devices: { kinds: WikiMetricsCount[]; systems: WikiMetricsCount[]; browsers: WikiMetricsCount[] }
+  /** The readers the search found, the last to read first, up to a limit. */
+  readers: WikiMetricsReader[]
+  /** How many readers the search found. */
+  matching: number
+}
+
+/** Where the site shows the Owner's metrics: a path no published note has
+ * (notes under `.notia` are the library's own data). */
+export const METRICS_PATH = '/.notia/metricas'
+
+/** The id this browser keeps for the wiki: random, it tells the server only
+ * that the same browser came back. */
+const VISITOR_KEY = 'notia-wiki-visitor'
+const VISITOR_ID_BYTES = 16
+
+function visitorId(): string | null {
+  try {
+    const stored = window.localStorage.getItem(VISITOR_KEY)
+    if (stored) return stored
+    // `crypto.randomUUID` needs HTTPS; the wiki is served over HTTP.
+    const bytes = window.crypto.getRandomValues(new Uint8Array(VISITOR_ID_BYTES))
+    const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    window.localStorage.setItem(VISITOR_KEY, id)
+    return id
+  } catch {
+    // Without storage every visit would look like a new reader: not counted.
+    return null
+  }
+}
+
+function browserTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null
+  } catch {
+    return null
+  }
+}
+
+/** Tells the server a reader opened `pageUrl`. The server decides what it
+ * counts (never the Owner's computer); a failure never stops the reading. */
+export function recordVisit(pageUrl: string): void {
+  const visitor = visitorId()
+  if (!visitor) return
+  void fetch('/api/visit', {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+    keepalive: true,
+    headers: { 'content-type': 'application/json' },
+    // A touch screen tells an iPad, whose Safari says it is a Mac.
+    body: JSON.stringify({ visitor, timeZone: browserTimeZone(), page: pageUrl, touch: navigator.maxTouchPoints > 1 }),
+  }).catch(() => undefined)
+}
+
+/** The metrics, with the readers whose tag or note holds `query`. */
+export function readWikiMetrics(query: string, signal?: AbortSignal): Promise<WikiMetrics> {
+  return read<WikiMetrics>(`/api/owner/metrics?q=${encodeURIComponent(query)}`, signal)
+}
+
+/** Writes the Owner's note of a reader; an empty note removes it. */
+export function setReaderNote(id: string, note: string): Promise<{ ok: boolean }> {
+  return send('/api/owner/metrics/note', { id, note }, 'No se pudo guardar la nota.')
+}
+
 export interface OwnerSession {
   /** This page runs on the computer that runs Notia: the Owner may sign in. */
   available: boolean
@@ -203,9 +323,26 @@ export type PageMove =
   | { path: string; placement: 'before' | 'after'; page: string }
   | { path: string; placement: 'before' | 'inside'; folder: string }
 
+/** A folder dragged among the pages and folders of its own level: before
+ * or after a `page` or another folder (`target`). It stays on disk. */
+export type FolderMove =
+  | { folder: string; placement: 'before' | 'after'; page: string }
+  | { folder: string; placement: 'before' | 'after'; target: string }
+
+/** Rust changes the reading order so the index shows the folder in its new place. */
+export function moveOwnerFolder(move: FolderMove): Promise<{ ok: boolean }> {
+  return send('/api/owner/move-folder', move, 'No se pudo mover la carpeta.')
+}
+
 /** Resolves with where the page is now (it changes when its folder does). */
 export function moveOwnerPage(move: PageMove): Promise<CreatedEntry> {
   return send('/api/owner/move', move, 'No se pudo mover la página.')
+}
+
+/** A new name for the page: Rust changes its title and its file name, so it
+ * resolves with where the page is now. */
+export function renameOwnerPage(path: string, title: string): Promise<CreatedEntry> {
+  return send('/api/owner/rename', { path, title }, 'No se pudo cambiar el nombre de la página.')
 }
 
 /** What went from the index, and the page to show instead (`null` when none is left). */

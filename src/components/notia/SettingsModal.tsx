@@ -35,6 +35,7 @@ import { ConfirmationsSection } from './settings/ConfirmationsSection'
 import { RunModeSection } from './settings/RunModeSection'
 import { DiagnosticsSection } from './settings/DiagnosticsSection'
 import { KeepRunningSection } from './settings/KeepRunningSection'
+import { DeviceLocationSection } from './settings/DeviceLocationSection'
 import { SyncConflictsSection } from './settings/SyncConflictsSection'
 import { fetchConnection } from '../../services/connection/connectionRuntime'
 import { selectQwen3TtsSettings, selectSpeechRecognitionSettings, selectTheme } from '../../features/preferences/preferencesSelectors'
@@ -111,6 +112,8 @@ interface SettingsModalProps {
   onTaskManagerPublicationPreferencesChange: (value: TaskManagerPublicationPreferences) => void
   contexts: LibraryContext[]
   onContextsChange: (value: LibraryContext[]) => void
+  /** Closes the settings and opens a note of the open library in a tab. */
+  onOpenFile?: (path: string) => void
 }
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>(SETTINGS_SECTIONS)
@@ -151,6 +154,7 @@ export function SettingsModal({
   onTaskManagerPublicationPreferencesChange,
   contexts,
   onContextsChange,
+  onOpenFile,
 }: SettingsModalProps) {
   const dispatch = useAppDispatch()
   const qwen3TtsPreferences = useAppSelector(selectQwen3TtsSettings)
@@ -861,6 +865,7 @@ export function SettingsModal({
                 <>
                 <RunModeSection />
                 <KeepRunningSection />
+                <DeviceLocationSection />
                 <SyncConflictsSection libraryId={activeLibrary?.id ?? null} />
                 <SettingsCard>
                   <SettingsRow label="Versión" description="Versión instalada del proyecto." inline>
@@ -1704,7 +1709,7 @@ export function SettingsModal({
                       </NotiaButton>
                     </SettingsFooter>
                   </SettingsCard>
-                  <PublicSpacesSection libraryId={activeLibrary?.id ?? null} />
+                  <PublicSpacesSection libraryId={activeLibrary?.id ?? null} onOpenFile={onOpenFile} />
                   {publicationMetrics ? (
                     <SettingsCard title="Estado del servidor">
                       {publicationMetrics.active ? (

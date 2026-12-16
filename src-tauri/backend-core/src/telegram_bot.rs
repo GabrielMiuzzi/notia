@@ -319,6 +319,8 @@ pub fn tool_label(tool: &str) -> &'static str {
         "read_all_task_tickets" | "search_task_tickets" | "get_task_board_summary" => "consultando las tareas",
         "search_web" => "consultando fuentes públicas",
         "get_weather" => "consultando el clima",
+        "list_device_locations" | "get_device_location" => "buscando dónde están tus dispositivos",
+        "request_device_location" => "pidiéndole la ubicación a tus dispositivos",
         "add_agent_thought" => "anotando un pensamiento",
         "add_agent_biography" => "sumando a tu biografía",
         "add_agent_talk" => "anotando cómo hablás",

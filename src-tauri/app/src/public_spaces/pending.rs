@@ -44,6 +44,22 @@ pub(super) fn read(app: &AppHandle, library_id: &str, path: &str) -> Option<Pend
     serde_json::from_slice::<PendingPage>(&bytes).ok().filter(|page| page.library_id == library_id && page.path.eq_ignore_ascii_case(path))
 }
 
+/// The pages of the library `library_id` with a pending version, in lower
+/// case: the Owner's index tags them «Merge».
+pub(super) fn paths(app: &AppHandle, library_id: &str) -> std::collections::HashSet<String> {
+    let Some(entries) = directory(app).and_then(|directory| std::fs::read_dir(directory).ok()) else {
+        return Default::default();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<PendingPage>(&bytes).ok())
+        .filter(|page| page.library_id == library_id)
+        .map(|page| page.path.to_lowercase())
+        .collect()
+}
+
 /// Keeps `page`, replacing what it had: written aside and then moved, so a
 /// closed Notia leaves the old version or the new one, never half of it.
 pub(super) fn write(app: &AppHandle, page: &PendingPage) -> Result<(), BackendError> {

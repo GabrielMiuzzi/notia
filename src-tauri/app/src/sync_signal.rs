@@ -11,6 +11,11 @@
 //! - **On a copy**, a task of the host link waits for the count to move,
 //!   lets a burst of writes settle (`SETTLE`) and starts a sync: a change
 //!   reaches the host in seconds.
+//!
+//! The same long polling carries a second count, of the host's requests for
+//! the phones' location (`request_location`): it wakes the waiting copies
+//! without counting as a change of the library, and a phone that shares its
+//! location answers with a fix (`device_location`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -20,6 +25,7 @@ use std::time::{Duration, Instant};
 pub(crate) const SETTLE: Duration = Duration::from_millis(1200);
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static LOCATION_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static LOCK: Mutex<()> = Mutex::new(());
 static CHANGED: Condvar = Condvar::new();
 
@@ -52,23 +58,38 @@ pub(crate) fn note_change() {
     changed_async().notify_waiters();
 }
 
+/// The host asks its phones for their location now: the copies waiting on
+/// `/api/sync/wait` hear it at once.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub(crate) fn request_location() {
+    LOCATION_REQUESTS.fetch_add(1, Ordering::SeqCst);
+    drop(LOCK.lock());
+    CHANGED.notify_all();
+}
+
+/// How many location requests this process made.
+pub(crate) fn location_requests() -> u64 {
+    LOCATION_REQUESTS.load(Ordering::SeqCst)
+}
+
 /// How many changes this process counted.
 pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::SeqCst)
 }
 
-/// Waits until the count differs from `seen` or `timeout` passes, and
-/// returns the count. A count that already differs returns at once. The
-/// host's long polling uses it; Android is never a host.
+/// Waits until the count differs from `seen`, the location requests from
+/// `seen_requests` (when given), or `timeout` passes, and returns both
+/// counts. Counts that already differ return at once. The host's long
+/// polling uses it; Android is never a host.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-pub(crate) fn wait_change(seen: u64, timeout: Duration) -> u64 {
+pub(crate) fn wait_change(seen: u64, seen_requests: Option<u64>, timeout: Duration) -> (u64, u64) {
     let deadline = Instant::now() + timeout;
     let mut guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     loop {
-        let current = generation();
+        let (current, requests) = (generation(), location_requests());
         let now = Instant::now();
-        if current != seen || now >= deadline {
-            return current;
+        if current != seen || seen_requests.is_some_and(|seen| seen != requests) || now >= deadline {
+            return (current, requests);
         }
         guard = CHANGED.wait_timeout(guard, deadline - now).unwrap_or_else(|error| error.into_inner()).0;
     }
@@ -307,7 +328,7 @@ mod tests {
         crate::database::migrate(&connection).expect("migrate");
         watch_outbox(&connection);
         let seen = generation();
-        let waiter = std::thread::spawn(move || wait_change(seen, Duration::from_secs(5)));
+        let waiter = std::thread::spawn(move || wait_change(seen, None, Duration::from_secs(5)).0);
         std::thread::sleep(Duration::from_millis(50));
         connection
             .execute(
@@ -323,7 +344,20 @@ mod tests {
         let started = Instant::now();
         let seen = generation();
         // Another test may count a change meanwhile; the wait still ends.
-        let _ = wait_change(seen, Duration::from_millis(80));
+        let _ = wait_change(seen, None, Duration::from_millis(80));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_location_request_wakes_the_copies_without_counting_as_a_change() {
+        let seen = location_requests();
+        let waiter = std::thread::spawn(move || wait_change(generation(), Some(seen), Duration::from_secs(5)).1);
+        std::thread::sleep(Duration::from_millis(50));
+        request_location();
+        assert_ne!(waiter.join().expect("waiter"), seen);
+        // A copy that does not send the count (an older one) is not woken.
+        let started = Instant::now();
+        let (_, requests) = wait_change(u64::MAX, None, Duration::from_millis(1));
+        assert!(requests > seen && started.elapsed() < Duration::from_secs(5));
     }
 }

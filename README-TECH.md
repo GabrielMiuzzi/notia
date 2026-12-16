@@ -376,6 +376,85 @@ Estado al cierre de los pendientes de la separación:
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
 
+## Estado sincronizado de esta iteración: ubicación de un Android en su host (2026-12-15)
+
+Un Android en modo Cliente comparte su posición con su host (la computadora). Se eligió que siga también en segundo plano, con «Permitir todo el tiempo» y una notificación fija.
+
+- **Reglas (`backend-core/src/device_location.rs`).**
+  - `validate`: latitud y longitud finitas y en rango, hora distinta de 0 y no más de 10 min adelante del reloj del host, id `[A-Za-z0-9_-]` de hasta 64. Una precisión inválida se descarta, no rechaza el envío.
+  - `DeviceLocations::record`: hasta 720 posiciones por dispositivo (`MAX_FIXES`, 12 h a una por minuto), una sola por hora de toma, en orden. Guarda hasta 16 dispositivos y saca primero al que se oyó hace más tiempo. El nombre queda sin caracteres de control y con hasta 80.
+  - `view`: dispositivos con la posición más nueva primero, `last` y `history` (más nueva primero) con `mapUrl` de OpenStreetMap (`map_url`).
+  - `report_due`: cada 1 min después de un envío y también 1 min después de un fallo (`REPORT_INTERVAL_MS`, `RETRY_AFTER_MS`). El último envío se mide desde que empezó, y el ciclo del teléfono mira cada 10 s (`TICK`), para que el período quede en un minuto y no en dos.
+  - `view`: los ajustes reciben solo la última hora (`SETTINGS_HISTORY` = 60); `view_with(n)` da más para la IA.
+  - `sharing_view`: estado `unavailable` (no es Android, o no es cliente), `off`, `needsPermission`, `needsAllTheTime`, `needsKeepRunning` o `sharing`, con el texto que muestra Configuración y `canAllowAlways`.
+  - `notice_text`: el texto de la notificación.
+  - Preferencia del dispositivo `locationSharing: { enabled }` (`device_preferences.rs`), apagada por defecto.
+- **App (`app/src/device_location.rs`).**
+  - Host: `device_location_report` (remoto, con la sesión del Owner) guarda en `device-locations.json` de la carpeta de datos, con escritura atómica y un lock. `device_locations` lista y `device_location_forget` borra un dispositivo.
+  - Teléfono: `location_sharing_status`, `location_sharing_set` (pide `location` si falta; sin permiso responde `Forbidden` y no se enciende), `location_sharing_allow_always` (alias `backgroundLocation`) y `location_sharing_send_now`. Los cuatro están en `LOCAL_ONLY_COMMANDS`.
+  - El envío lee una posición del plugin y llama `host_client::call_host("device_location_report")` con `connection.device_id` y el nombre del equipo. Guarda en memoria el último envío y el último error, y actualiza la notificación con la hora. Ningún log incluye la posición.
+  - Cuándo corre: el hook `notia-location` arranca un ciclo de 60 s mientras vive el backend (ventana abierta, «Mantener Notia activo» o el proceso aparte). Además `android_process::sync_once` (WorkManager, cada 15 min) llama `report_if_due` antes de sincronizar.
+- **Kotlin (`resources/location/android/LocationPlugin.kt`, copiado por `build.rs`).**
+  - `access`: `{ foreground, background }`. Antes de Android 10, el permiso en uso cubre el segundo plano.
+  - Alias de Tauri `location` (FINE + COARSE) y `backgroundLocation`. Desde Android 11, pedirlo lleva a la página de ajustes donde está «Permitir todo el tiempo».
+  - `currentLocation`: proveedor `fused` (Android 12+), `network` o `gps`; `getCurrentLocation` (Android 11+) o `requestSingleUpdate`, con espera de hasta 30 s en un hilo propio. Si no llega, usa la última conocida de menos de 30 min. Errores `permission`, `disabled` y `unavailable`.
+  - `showNotice` y `clearNotice`: canal «Ubicación compartida», notificación fija 0x4E0D.
+  - `build.rs` agrega `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` y `ACCESS_BACKGROUND_LOCATION` al manifiesto generado.
+  - Con el backend aparte: `NotiaBackendBridge.prepare` construye el plugin, `requestPermissions` va a la ventana (`needs_window`) y `WINDOW_PLUGINS` incluye `notia-location`.
+- **Interfaz (`settings/DeviceLocationSection.tsx`, `services/connection/deviceLocationRuntime.ts`).** Se muestra en Configuración → General, después de «Mantener Notia activo».
+  - En Android: interruptor, texto de Rust, «Última enviada» o el último error, y botones **Permitir todo el tiempo** y **Enviar ahora**. Vuelve a leer el estado cuando la app recupera la visibilidad, al volver de la página de permisos.
+  - En Windows y Linux: «Ubicación de tus dispositivos» con la hora, la precisión, el enlace al mapa, las anteriores en un `<details>` (44 px con dedo) y **Olvidar**.
+- **Herramientas de la IA (agregadas el mismo día).**
+  - `list_device_locations` (sin argumentos) y `get_device_location` (`device`: id, nombre o parte del nombre sin distinguir mayúsculas, opcional si hay uno solo; `history`: 0 a 120, 10 por defecto). Son de lectura y no piden confirmación. Esquemas en `defaults/tool_schemas.json`.
+  - La respuesta la arma `device_location::execute_tool` en el núcleo: `localTime` (hora local de la computadora, que pasa la app con chrono), `minutesAgo`, `accuracyMeters`, `mapUrl`, `stale` cuando la última posición tiene más de 5 min (`STALE_AFTER_MS`) y, en el historial, `metersFromLast` (haversine). Sin dispositivos devuelve `devices: []` y `note` con cómo encender la función. Un nombre que no coincide o coincide con varios es un error `InvalidInput` con los nombres disponibles.
+  - Permisos: `ToolPolicy::DeviceLocation`, solo el Owner, en los canales App y Telegram (una Tarea IA corre como chat de la app), nunca en el tablero publicado, Meeting, la wiki ni con `PublishedNoMemory`. Scope `Library`.
+  - Enrutador: área propia `ubicacion` (`ToolArea::Location`) y palabras de respaldo («ubicación», «dónde está mi», «gps», «localiz»…). Guía del prompt en `prompt_guidance.rs`: decir hora, antigüedad, precisión y mapa, aclarar si es vieja y no inventar direcciones (no hay geocodificación inversa: mandar las coordenadas a un servicio externo filtraría la posición).
+  - Ejecución en `TauriBackendToolExecutor` (`backend_runtime.rs`) sobre `device-locations.json` del host. Desde un Android en modo Cliente, el chat corre en el host, que es quien tiene las posiciones.
+  - Etiquetas «buscando dónde están tus dispositivos» en `telegram_bot::tool_label` y `agentToolLabels.ts`.
+  - Corrección: `android_process::sync_once` hacía dos `block_on` (ubicación y sincronización) y rompía el guardián `host::threads`; ahora corre ambos en uno solo.
+- **Pedido de ubicación desde la computadora y envío cada minuto (agregado el mismo día).** Vale para cualquier host, Windows o Linux: el código del host no depende del sistema.
+  - Canal: el mismo long polling de la sincronización. `sync_signal::request_location` suma un contador propio, `LOCATION_REQUESTS`, que despierta a los que esperan sin contar como cambio de la biblioteca. `GET /api/sync/wait` acepta `locationRequests=R` y responde `{ revision, locationRequests }`. `wait_change(seen, seen_requests, hold)` vuelve cuando cambia cualquiera de los dos.
+  - Teléfono: `host_client::follow_host_changes` guarda el último contador visto. Si cambia, llama `device_location::answer_request`, que manda una posición con `report(force)` si compartir está encendido. Un host viejo no manda el campo y no se pide nada. Si el host se reinicia, el contador vuelve a 0; el cambio cuenta como un pedido y se manda una posición de más.
+  - Host: `request_and_wait` decide a quién espera con `awaited_devices` del núcleo: el dispositivo nombrado, o los que mandaron algo en la última media hora (si ninguno, todos). Después pide y espera hasta 45 s (`REQUEST_WAIT_MS`) con un `Condvar` que despierta `device_location_report`. `request_outcome` separa los que respondieron (`receivedAt` ≥ hora del pedido) de los que no, y `request_message` arma el texto. Sin dispositivos vuelve al instante y no pide nada.
+  - Comando `device_location_request`: asíncrono, espera en `spawn_blocking`. Es escritura para el transporte, así que no tiene el límite de 30 s de las lecturas. Devuelve `{ devices, message }`.
+  - Interfaz de la computadora: el botón **Pedir ubicación ahora** muestra «Pidiendo…» mientras espera y después el texto de Rust. El pie dice «cada minuto».
+  - IA: `request_device_location` (`device` opcional) devuelve `answered` y `noAnswer` (cada uno con su última posición) y `message`. Es de lectura y no pide confirmación. La guía le indica usarla cuando la última posición está vieja (`stale`) o le piden la ubicación actualizada. Las horas de las herramientas pasan a incluir los segundos.
+  - Estado del teléfono: `SharingInput.runs_closed` se separó en `keeps_running` y `separate_process`. Solo «Mantener Notia activo» da el estado `sharing` («cada minuto, también con Notia cerrado»). Con solo el proceso aparte, el estado es `needsKeepRunning` y dice «cada 15 minutos con la app cerrada»: WorkManager no corre más seguido.
+  - `device-locations.json` admite hasta 4 MiB (`MAX_BYTES`), porque 16 dispositivos con 12 h ocupan cerca de 1 MiB.
+- **Límites de la plataforma.** En el modo de siempre, con «Mantener Notia activo» apagado, Android termina el proceso al cerrar la ventana y no se envía nada hasta volver a abrir Notia (la sección lo dice). WorkManager corre solo con el backend aparte, como mucho cada 15 min y cuando Android lo permite. La notificación sigue a la vista con la app cerrada, pero «Forzar detención» la borra.
+
+### Validaciones
+
+| Validación | Resultado |
+|---|---|
+| `cargo test -p notia-backend-core device_location` | 5 aprobados |
+| `cargo test -p notia-app --lib device_location`, `registry::`, `server::android_process` | 2 + 11 aprobados |
+| `cargo clippy -p notia-app -p notia-backend-core --tests` | Sin advertencias en lo tocado |
+| `cargo check --target aarch64-linux-android -p notia` | Sin errores |
+| APK debug (`npm run build:android:debug`) | Compiló con `LocationPlugin.kt`; el APK pide `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` y `ACCESS_BACKGROUND_LOCATION`. Kotlin avisa que `onStatusChanged` sobrescribe un método obsoleto. No se instaló |
+| Vitest `src/components/notia/settings` | 45 aprobados (3 nuevos en `DeviceLocationSection.test.tsx`) |
+| `tsc -p tsconfig.app.json`, ESLint de lo tocado | Sin errores |
+| Herramientas de la IA: `cargo test -p notia-backend-core` | 974 aprobados (nuevos: respuesta de las herramientas, permisos solo del Owner, área `ubicacion`) |
+| Herramientas de la IA: `cargo test -p notia-app --lib` | 633 aprobados, incluido el guardián `host::threads` después de unir los `block_on` |
+| Herramientas de la IA: clippy, `tsc`, ESLint y Vitest `src/services/ai` | Sin advertencias nuevas en lo tocado; 5 aprobados |
+| Pedido desde la computadora y envío cada minuto: `cargo test -p notia-backend-core` | 975 aprobados (nuevo: a quién espera un pedido y qué dice) |
+| Pedido desde la computadora: `cargo test -p notia-app --lib` | 635 aprobados (nuevos: el pedido despierta el long polling sin contar como cambio, y la computadora espera la respuesta y vuelve apenas llega) |
+| Pedido desde la computadora: clippy, `cargo check --target aarch64-linux-android -p notia`, `tsc`, ESLint, Vitest `settings` y `services/ai` | Sin advertencias nuevas en lo tocado; Android compila; 51 aprobados |
+
+### Pendientes
+
+- Preguntarle a la IA real (chat de la app y Telegram) dónde está un dispositivo, con uno que comparta y sin ninguno.
+- Probar en un teléfono real que **Pedir ubicación ahora** llega en segundos, con Notia abierto y con «Mantener Notia activo». Probar también que el envío cada minuto sigue con la pantalla apagada: el servicio de «Mantener Notia activo» es de tipo `dataSync`, y no se comprobó si Android 14+ espacia la ubicación en segundo plano sin un servicio de tipo `location`. Medir el consumo de batería.
+- No se repitió `cargo check --target aarch64-linux-android` después de agregar las herramientas: no tocan código propio de Android.
+- Probar en un teléfono real:
+  - pedir el permiso y negarlo;
+  - «Permitir todo el tiempo»;
+  - la notificación con la app cerrada;
+  - un envío con «Mantener Notia activo» y otro con el backend aparte;
+  - GPS apagado;
+  - cómo se ve en la computadora.
+- Probar en Windows la sección «Ubicación de tus dispositivos».
+
 ## Estado sincronizado de esta iteración: tema Cyberpunk
 
 Tercer tema de la app, junto al oscuro y al claro: fondo casi negro con tinte rojo, rojo neón (`#FF003C`) como color de marca y acción, y cian, amarillo, magenta y verde neón como acentos. Es solo presentación: no hay lógica de negocio nueva en React.
@@ -545,7 +624,10 @@ Tercer tema de la app, junto al oscuro y al claro: fondo casi negro con tinte ro
   - Envía `Authorization: Bearer`, `User-Agent: notia/<versión>` y `x-opencode-session`. La sesión es una por proveedor construido, así que las rondas de un turno comparten sesión y caché de prompt.
   - Traducción de mensajes: las llamadas de Ollama, que no tienen id, reciben uno (`call_<mensaje>_<n>`). Cada resultado se asigna a la primera llamada sin responder de la misma herramienta. Un resultado sin llamada pasa como nota del usuario. Las imágenes viajan como `image_url` con data URL, y las imágenes de un resultado van en un mensaje del usuario después de los resultados.
   - Respuesta: `content`, `reasoning_content` (o `reasoning`) y `tool_calls`, con los argumentos parseados desde texto JSON, vuelven en la forma de Ollama. El streaming SSE junta las piezas de cada llamada por `index`.
-  - Capacidades: la lista `/v1/models` (solo `type: chat`) da `reasoning_effort`, `temperature`, `max_tokens` (hasta 32.000), visión y contexto. Queda en caché 10 minutos, con la clave identificada por un hash. Thinking apagado pide el esfuerzo más bajo (`none` si existe); un nivel pide el más cercano hacia arriba que admite el modelo. `num_ctx` no se envía.
+  - Respuestas largas (2026-12-12): una respuesta en streaming no tiene el tope total de la ronda (`tool_timeout_secs`, 600 s), que cortaba a una que seguía llegando (una página entera escrita en `wiki_write_page` tarda minutos) y la pedía de nuevo, sin que se viera nada. `stream_client` falla si no llega nada en 180 s (`STREAM_IDLE_TIMEOUT`) o si pasa 30 minutos (`STREAM_MAX_DURATION`); la respuesta entera (sin streaming) conserva el tope de la ronda.
+  - Progreso de una llamada: los argumentos de una herramienta no se muestran mientras llegan, así que `StreamedCompletion` avisa como delta de thinking «**Escribiendo `herramienta`…**» al llegar su nombre y «N caracteres de `herramienta`» cada 2.000 caracteres (`CALL_PROGRESS_STEP`). Solo va al recuadro de progreso: no entra en el `thinking` de la respuesta ni se guarda. Vale para todos los chats que usan el agente (app, wiki, publicación, Tareas IA).
+  - Corte por largo: ya no hay tope propio de Notia; solo queda el límite de salida del modelo, que no se puede pasar. Si la respuesta termina con `finish_reason: length` y alguna llamada quedó con argumentos que no son JSON (`cut_call_error`), la ronda falla con un error no reintentable que nombra la herramienta y pide el contenido por partes. Antes la llamada cortada llegaba como texto, la herramienta la rechazaba y el modelo volvía a escribir lo mismo.
+  - Capacidades: la lista `/v1/models` (solo `type: chat`) da `reasoning_effort`, `temperature`, `max_tokens` (el límite de salida entero del modelo; hasta 2026-12-12 Notia lo recortaba a 32.000, que una página larga escrita después del razonamiento alcanzaba; un modelo sin límite declarado no lo recibe y Go aplica el suyo), visión y contexto. Queda en caché 10 minutos, con la clave identificada por un hash. Thinking apagado pide el esfuerzo más bajo (`none` si existe); un nivel pide el más cercano hacia arriba que admite el modelo. `num_ctx` no se envía.
   - Errores: 401 (clave), 403 (sin suscripción a Go), 404 (modelo), 429 (límite de uso, reintentable), 400/413/422 con el detalle del proveedor y 5xx reintentable. Ningún mensaje incluye la clave.
 - **Hilos:** la llamada corre como tarea del runtime async. El hilo que la pide espera en un canal mientras sondea `RequestControl`, y una cancelación o un vencimiento avisan a la tarea. `backend_opencode::wait` hace lo mismo para la lista de modelos y la comprobación de uso. No se agregó ningún `block_on` (guarda `host::threads`).
 - **Comandos de Configuración** (`ai_tasks`):
@@ -1174,6 +1256,228 @@ HTML del sitio: el marcado de las pestañas de GitBook con la clase `ps-multicod
   - probarlo en Windows;
   - probarlo en un Android real (editor de notas con teclado virtual).
 
+## Estado sincronizado de esta iteración: controles del SVG animado (2026-12-12)
+
+**Pedido.** Las animaciones SVG tienen botones para reiniciar, pausar, reproducir en bucle (encendido o apagado) y reproducir una vez, pausándose al llegar al final.
+
+**Decisión.**
+- **El animado se dibuja dentro de la página.** Un `<img>` no deja tocar el reloj SMIL de su SVG. El runtime (`svgBlocks.ts`, el mismo en el editor y en la wiki) decodifica la dirección `data:` que escribe Rust, la lee con `DOMParser` como `image/svg+xml` y la pone en un *shadow root* dentro de la figura (`.notia-svg-stage` o `.ps-svg-stage`). El shadow root deja los estilos del SVG adentro, y el contenedor tiene `contain: paint` y `overflow: hidden` para que nada se salga del bloque. El `<img>` queda oculto. Si el navegador no tiene `pauseAnimations`, `unpauseAnimations`, `getCurrentTime` y `setCurrentTime`, el bloque sigue siendo una imagen y no muestra controles (`data-svg-live="off"`). El bloque estático sigue siendo un `<img>`.
+  - Se descartó un `<iframe sandbox>` porque `srcdoc` choca con la CSP de la página del lector (sin `frame-src`) y Milkdown filtra los iframes con DOMPurify.
+- **Rust limpia todo bloque SVG**, porque ahora el SVG animado comparte página con la app y con la wiki. La limpieza es por lista de permitidos (`svg_blocks.rs`):
+  - quedan solo elementos de dibujo, texto, gradientes, patrones, máscaras, filtros, `style` y SMIL. Todo lo demás se va con su contenido: `<script>`, `<foreignObject>`, metadatos de editores como Inkscape. Un `<a>` se quita, pero se queda lo que contiene;
+  - se quitan los atributos `on*` y `xml:base`;
+  - `href` y `src` solo pueden apuntar a `#id`; un `<image>` además acepta `data:image/png|jpeg|gif|webp`;
+  - se quita todo valor con `javascript:`, `vbscript:`, `data:text` o un `url(` que no sea `#…`;
+  - en el CSS (atributo `style` y texto de `<style>`) se quita lo que tenga `@import`, barras invertidas, `expression(`, `:host`, `image(`/`image-set(` o `url(` hacia afuera;
+  - se quita la animación SMIL que cambia `href`, `src`, `style` o un `on*`;
+  - se quitan la declaración XML y las instrucciones de procesamiento (`<?xml-stylesheet?>`). Un valor con una entidad desconocida deja afuera ese atributo.
+- **Una pasada.** Rust mide cuánto dura (`Timing`): para cada animación, su `begin` (el primer valor con tiempo; uno que espera un evento cuenta como 0) más su duración activa. Esa duración es `dur × repeatCount` si `repeatCount` es un número, `repeatDur` cuando está, o el menor de los dos. Con `indefinite` cuenta una sola pasada y marca `loops`. Los relojes aceptan `2s`, `500ms`, `1.5min`, `1h`, `0:01.5`, `00:00:02` o segundos. Sin un valor útil, `duration_ms` es `None`.
+- **Los controles.** Son estado de presentación en `svgBlocks.ts`, un `Player` por figura:
+  - **Reiniciar**: `setCurrentTime(0)` y reproduce;
+  - **Pausar/Reproducir**: pausa o reanuda; si está en el final, empieza de nuevo;
+  - **Bucle** (`aria-pressed`) y **Una vez**: mientras reproduce, un `requestAnimationFrame` mira el reloj. Al pasar el final, con bucle y sin «una vez» vuelve a `t % pasada`; si no, se pausa 1 ms antes del final, para que quede el último cuadro;
+  - el estado se ve en `data-svg-state` (`playing` o `paused`), que el CSS usa para mostrar «Pausar» o «Reproducir»;
+  - un `MutationObserver` sobre la raíz da vida a los bloques que aparecen después, por ejemplo cuando Milkdown vuelve a dibujar la vista.
+- **Paridad editor-wiki.** Rust escribe la figura con sus controles para los dos lados (`svg_blocks::figure_html(svg, prefix)`): la wiki con prefijo `ps`, y el editor con `notia`, a través de `markdown_svg_prepare`. Así no hay dos copias del marcado. «Bucle» arranca encendido si el SVG se repite siempre. Sin pasada conocida, «Bucle» y «Una vez» salen deshabilitados.
+
+**Contrato.**
+- `PreparedSvg` suma `duration_ms` y `loops`.
+- `markdown_svg_prepare` devuelve `{ …PreparedSvg, html }` (`app::markdown_svg::SvgFigure`).
+- Figura animada: `data-duration`, `data-loops`, `data-svg-state` y botones `data-svg-action="restart|toggle|loop|once"`. Se fueron `data-svg-restart` y la técnica de cambiar el fragmento de la dirección.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 954 aprobados. Casos nuevos:
+  - `a_block_keeps_only_the_drawing_and_its_animations`;
+  - `an_animated_block_knows_how_long_one_pass_lasts`;
+  - `an_animated_figure_has_its_controls`.
+- `cargo test -p notia-app --lib`: 625 aprobados (`the_editor_gets_the_figure_or_what_to_fix`). Clippy: sin avisos nuevos.
+- Vitest, con `NODE_OPTIONS=--no-experimental-webstorage`: 18 archivos y 101 pruebas aprobadas (editor Markdown, wiki y runtime). `svgBlocks.test.ts` tiene 8 casos con un reloj SMIL simulado, porque happy-dom no anima. `tsc` y ESLint: sin errores.
+- Chrome headless con la figura real de Rust y el runtime empaquetado con esbuild:
+  - la pausa congela el reloj y reproducir sigue desde ahí;
+  - con bucle, al pasar los 2000 ms vuelve al principio;
+  - sin bucle y con «Una vez», queda pausado en 1999 ms con el círculo al final;
+  - reproducir desde el final vuelve a empezar;
+  - el `<script>` y el `onload` del SVG no llegaron a la página.
+  - Las capturas a 700 y 390 px muestran la barra en una fila, con «Bucle» resaltado en el color de acento.
+- Pendiente:
+  - probarlo en la app con WebView2 (Windows), WebKitGTK (Linux) y el WebView de Android, y en los temas claro y Cyberpunk;
+  - confirmar que el `MutationObserver` no choca con la edición de ProseMirror en un bloque abierto;
+  - las referencias `url(#id)` y `<use href="#id">` dentro del shadow root en WebKit.
+
+## Estado sincronizado de esta iteración: una sola voz sin molde de página en el chat de IA de la wiki (2026-12-13)
+
+**Problema.** Al pedirle la teoría de varias páginas, la IA de la wiki copiaba el esqueleto de la anterior (las mismas secciones en el mismo orden) y solo cambiaba el contenido, así que las páginas se veían armadas en serie. Las tres causas estaban en el prompt:
+- `prompt_guidance::wiki` pedía «la misma forma de presentar los contenidos (estructura, títulos, componentes, ejemplos)» que las páginas de alrededor;
+- `context_block` decía que la página abierta tenía que seguir «su forma de presentar los contenidos»;
+- `wiki_save_style` pedía guardar la «estructura de las páginas», y la IA terminó guardando en la guía una «Estructura fija de una página de teoría».
+
+**Decisión.** Se separa la voz, que es igual en toda la wiki (idioma y variante, trato, tono, términos, notación, convenciones de enlaces, código y componentes), de la forma de cada página, que sale de su contenido.
+- La guía del agente de la wiki lo dice en dos pautas: «La wiki tiene una sola voz, no un molde» y «La forma de cada página sale de su contenido». La segunda da ejemplos de formas según el tema y prohíbe copiar la secuencia de secciones o los títulos de las páginas de alrededor y de las ya escritas en el chat.
+- Si la guía de estilo nombra secciones en un orden fijo, el agente las toma como repertorio. Solo una regla de la wiki (`rules.md` de la wiki) puede imponer una estructura fija.
+- `wiki_save_style` y la pauta de la guía piden no guardar un molde. Una guía que ya tiene uno se reescribe como repertorio la próxima vez que se guarda.
+- Cambian el texto del contexto del turno, el encabezado de la nota de estilo (`render_style`, solo para guías nuevas o reescritas), la descripción de `wiki_read_page` y la doc del módulo.
+
+**Validación.** `notia-backend-core` 954 pruebas, `notia-app` `public_spaces` 17, `tool_schemas.json` válido. Pendiente: probar con el modelo real varias páginas seguidas.
+
+## Estado sincronizado de esta iteración: reglas propias de cada wiki para su chat de IA (2026-12-12)
+
+**Pedido.** Cada wiki puede tener sus reglas en un archivo `.md` aparte, dentro de la biblioteca de Notia, que no se vea ni se pueda abrir desde la wiki pública. El chat de IA de la wiki lo usa como si fuera `rules.md`.
+
+**Decisión.**
+- **Dónde vive.** Las notas del asistente de cada wiki pasan a una carpeta por wiki: `.agent/wikis/<id>/rules.md` (las reglas, que escribe el Owner) y `.agent/wikis/<id>/style.md` (la guía de estilo, que mantiene la IA; antes `.agent/wikis/<id>.md`, cambio sin migración porque la guía todavía no se había publicado en un commit). El id se sanea como antes (`wiki_agent_folder`).
+- **Por qué no se ve desde la wiki.** La carpeta oculta queda fuera de todo lo que un espacio puede publicar: `publishable_path` rechaza los segmentos que empiezan con punto, así que la nota no entra en el sitio, en el índice, en la búsqueda, en el editor del Owner (`open_page` la rechaza) ni en las herramientas `wiki_*`. El explorador de Notia sí muestra `.agent`, así que el Owner la abre y la edita como cualquier nota.
+- **Cómo la usa el turno.** En un turno de la wiki (`BackendScope::Wiki`), las reglas del prompt son las reglas por defecto embebidas más una sección «Reglas de esta wiki…» con el contenido de la nota (`prompt::wiki_rules`). El `rules.md` de la biblioteca **no se lee** en ese chat: la nota de la wiki ocupa su lugar, como pide el pedido. Sin reglas escritas, el turno queda solo con las reglas por defecto, igual que una biblioteca sin `rules.md`.
+  - `rules_of` quita el frontmatter, ignora lo que Notia escribió al crearla (títulos y la línea que explica qué es) y corta en `MAX_RULES_CHARS = 12000` caracteres con un aviso, porque va en cada turno.
+  - El contexto del turno (`context_block`) dice si la wiki tiene reglas y dónde están. Las reglas valen por encima de la guía de estilo. Si el Owner pide una regla permanente, la IA le indica que la agregue en esa nota: no tiene herramienta para escribirla.
+- **Cómo la abre el Owner.** En **Configuraciones → Publicar**, cada espacio guardado tiene **Abrir reglas de la IA**. Rust crea la nota la primera vez con un título y una explicación (`rules_template`) y devuelve su ruta; la interfaz cierra Configuraciones y la abre en una pestaña. El botón queda deshabilitado si el espacio no está guardado o si es de otra biblioteca que la abierta.
+
+**Contrato.**
+- Comando nuevo `public_space_rules` `{ payload: { id } }` → `{ libraryId, path, created }`. Error de entrada si el espacio no está guardado.
+- `AgentStateRepository::load_wiki_rules(library_id, request_id)`, con implementación vacía por defecto, y `load_wiki_rules_for_context`: solo responde en un turno `Wiki` del Owner, con la misma autorización que `rules.md`.
+- `TurnContext` suma `has_rules` y `rules_path`.
+- El chat de la wiki en el sitio no cambia.
+
+**Backend.**
+- `backend-core/src/public_spaces/assistant.rs`: `WIKI_AGENT_DIRECTORY`, `wiki_agent_folder`, `style_path`, `rules_path`, `rules_template`, `rules_of`, `MAX_RULES_CHARS` y el texto nuevo del contexto.
+- `backend-core/src/ports.rs`: `load_wiki_rules` y `load_wiki_rules_for_context`.
+- `backend-core/src/prompt.rs`: `wiki_rules` y la rama `Wiki` de `load_prompt_parts_with_request`.
+- `app/src/public_spaces/assistant.rs`: `read_rules` y `turn_rules`, que busca la wiki del turno por su `request_id` (el mismo registro que usan las herramientas) y comprueba la biblioteca.
+- `app/src/public_spaces.rs`: `public_space_rules` y `assistant_rules`, que en Android e iOS devuelve `None` porque ahí no corre el servidor de la wiki.
+- `app/src/backend_runtime.rs`: `TauriAgentStateRepository::load_wiki_rules`. `registry.rs`: comando y despacho.
+
+**Frontend.**
+- `publicSpacesRuntime.ts`: `openPublicSpaceRules`.
+- `PublicSpacesSection.tsx`: bloque «Reglas de la IA» con el botón, y la prop `onOpenFile`.
+- `SettingsModal.tsx` la pasa, y `NotiaModals.tsx` cierra Configuraciones y llama a la acción `openFile`.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core --lib`: 951 aprobados. Casos nuevos:
+  - `the_rules_of_a_wiki_are_a_hidden_note_the_owner_writes`;
+  - `a_wiki_turn_follows_the_wiki_rules_instead_of_the_library_rules`.
+- `cargo test -p notia-app --lib`: 625 aprobados. El caso nuevo `the_rules_the_owner_writes_reach_the_turns_of_the_wiki_only` usa una biblioteca real y comprueba:
+  - que la nota se crea una sola vez;
+  - que lo que escribió Notia todavía no cuenta como regla;
+  - que una regla escrita llega al turno de esa wiki y no al de otra biblioteca ni a otro turno;
+  - que la nota no es una página de la wiki ni la abre el editor del Owner.
+- Vitest `PublicSpacesSection.test.tsx`: 3 aprobados, con `NODE_OPTIONS=--no-experimental-webstorage`. Con Node 26, el `localStorage` propio de Node tapa el de happy-dom y la suite no carga; ese fallo ya existía.
+- `tsc --noEmit` y ESLint de los archivos tocados: sin errores. Clippy: sin avisos nuevos.
+- Pendiente:
+  - probar con el modelo real que el chat siga las reglas;
+  - probar el botón en Windows y en Linux con la app abierta.
+  - Android no aplica, porque ahí no corre el servidor de la wiki.
+
+## Estado sincronizado de esta iteración: bloques SVG estático y SVG animado con SMIL (2026-12-12)
+
+**Pedido.** En el editor Markdown (Milkdown) y en la wiki pública hay un bloque para ver SVG quietos y otro para SVG animados con SMIL, separados.
+
+**Decisión.**
+- **Sintaxis.** Son bloques de código cercados: ```` ```svg ```` (estático) y ```` ```svg-animated ```` (animado), igual que Mermaid y XGraph. Así reutilizan el bloque de código de Crepe con su vista previa y las vistas «Código · Dividido · Vista», y otros editores (GitHub, Obsidian, GitBook) los muestran como código.
+- **Se muestran como imagen**, con `<img src="data:image/svg+xml;base64,…">`, no como SVG dentro de la página:
+  - una imagen no ejecuta scripts ni manejadores de eventos y no carga recursos externos, así que no hace falta sanear el SVG ni a mano ni con DOMPurify (que además recortaría SMIL);
+  - SMIL sí corre en una imagen;
+  - límite: no corren las animaciones que dependen de eventos (`begin="click"`), y el SVG no hereda los colores del tema.
+- **Rust prepara el SVG** (`backend-core/src/svg_blocks.rs`, con `quick-xml`):
+  - exige un solo `<svg>` raíz y nada antes ni después;
+  - rechaza `<!DOCTYPE>`, para evitar entidades propias;
+  - rechaza las entidades que no son las de XML: `&nbsp;` rompería la imagen en el navegador;
+  - avisa de las etiquetas mal cerradas, con la posición del error;
+  - límite de 512 KB;
+  - agrega `xmlns` (sin él, una imagen SVG no se dibuja) y `xmlns:xlink` si se usa `xlink:`;
+  - toma el `<title>` como `alt`; sin título, «Imagen SVG» o «Animación SVG»;
+  - en el estático quita los elementos SMIL (`animate`, `animateTransform`, `animateMotion`, `animateColor`, `set`, `discard`) con todo lo que tienen adentro, así queda quieto aunque el SVG los traiga. `fluid` indica si falta `width`.
+- **Editor.** `renderPreview` llama a `markdown_svg_prepare` y arma la figura (`svgFigureHtml`).
+  - Un SVG con errores muestra «SVG: …» con lo que hay que corregir.
+  - `prepareSvgBlock` guarda en caché el mismo texto (64 entradas), porque Crepe vuelve a pedir la vista en cada cambio.
+  - Donde el transporte no ofrece el comando, el bloque avisa que no hay vista y el código sigue editable.
+- **Wiki.** `render/code.rs::svg_block` escribe la misma figura, con clases `ps-`.
+- **Reiniciar** es un solo controlador para el editor y la página (`engines/markdown/svgBlocks.ts::wireSvgBlocks`, delegado por raíz). Cambia el fragmento de la URL `data:` (`#reiniciar-N`): una dirección nueva de la misma imagen vuelve a empezar su SMIL.
+- **Menú `/`.** Agrega «SVG» y «SVG animado», que crean el bloque con un ejemplo. `codeBlockChrome` les da el tipo `svg`: vistas «Código · Dividido · Vista» y un rótulo «SVG estático» o «SVG animado (SMIL)».
+- **Exportación a PDF/Word.** Por ahora queda el código del bloque. Hacer que el editor rasterice los SVG como los diagramas quedó fuera del pedido.
+
+**Contrato.**
+- Comando `markdown_svg_prepare` `{ payload: { source, kind: "static" | "animated" } }` → `{ src, alt, animated, animations, fluid }`, o `InvalidInput` con lo que hay que corregir. No lee archivos.
+- Está en el registro de la app, en `PUBLISHED_COMMANDS` (editor del Task Manager publicado), en `/api/owner/invoke` de la wiki y en `WIKI_EDITOR_COMMANDS` del transporte del Owner.
+- `backend-core/Cargo.toml`: `quick-xml` pasa de dependencia de pruebas a dependencia normal. Ya estaba en `Cargo.lock`.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 949 aprobados. Pruebas nuevas:
+  - `svg_blocks`: lenguajes, el SMIL que queda o se quita, namespaces y tamaño, y errores;
+  - `render::code`: figura estática, animada y error;
+  - la guía de componentes nombra los bloques.
+- `cargo test -p notia-app --lib`: 624 aprobados (incluye `markdown_svg`).
+- Clippy, sin avisos nuevos en los archivos tocados.
+- Vitest:
+  - `svgBlocks.test.ts`, `svgBlocksRuntime.test.ts`, `codeBlockChrome.test.ts` (tipo `svg` y vistas) y `articleEnhancer.test.ts` («Reiniciar» en la wiki): aprobados;
+  - `MarkdownView.test.tsx` y `MarkdownPropertiesPanel.test.tsx` fallan igual sin este cambio, porque el entorno no tiene `localStorage`.
+- `tsc` y ESLint, sin errores. `npm run build` OK.
+- Chrome por DevTools:
+  - una animación SMIL en `<img>` `data:` se mueve: a 0,5 s el punto está en la mitad y a 1 s al final;
+  - cambiar el fragmento la reinicia: justo después, el punto vuelve al inicio;
+  - con el CSS del build, la figura se ve bien a 1200 y a 390 px en tema oscuro.
+- Pendiente: probarlo en la app (Windows, Linux, Android; temas oscuro, claro y Cyberpunk) y en la wiki con la sesión del Owner.
+
+## Estado sincronizado de esta iteración: páginas de alrededor y guía de estilo en el chat de IA de la wiki (2026-12-10)
+
+**Pedido.** El chat de IA de la wiki tiene en cuenta el lenguaje y el contenido de las páginas de alrededor de la que se trabaja, y guarda en memoria cómo presenta los contenidos la wiki y qué lenguaje usa, para que las consultas y los cambios la mantengan uniforme.
+
+**Decisión.**
+- **Páginas de alrededor.** El contexto de cada turno (`turn_context`) suma el principio de las páginas cercanas a la abierta:
+  - hasta `AROUND_DISTANCE = 2` páginas antes y 2 después, en el orden de lectura;
+  - de cada una, hasta `AROUND_EXCERPT_CHARS = 1500` caracteres del cuerpo, cortados en un fin de línea;
+  - se toma la versión pendiente si existe, que es la que ve el Owner.
+- Para una página que no es la abierta, `wiki_read_page` devuelve `around` (la anterior y la siguiente, con ruta y título). La guía del prompt le pide leerlas antes de escribirla o de crear una, y continuar desde lo que ya explican sin repetirlo.
+- **Guía de estilo.** Es una nota por wiki en la biblioteca: `.agent/wikis/<id>.md`, con el id saneado (`style_path`). Desde el 2026-12-12 está en `.agent/wikis/<id>/style.md`, junto a las reglas de la wiki.
+  - Se eligió la biblioteca y no los datos de la app, donde vive el chat, por tres razones: viaja con la biblioteca, el Owner la puede leer y corregir en Notia, y «Nuevo chat» no la borra.
+  - La carpeta oculta queda fuera de lo que un espacio puede publicar (`publishable_path` rechaza segmentos con punto).
+  - No es un archivo `#System`, porque el Owner tiene que poder corregirla. No la lee el agente de Notia ni la reflexión de memoria.
+  - Formato: un título, una línea que explica qué es y una pauta por línea `- `. `parse_style` también acepta `* `, por si el Owner la edita.
+- La guía va completa en el contexto de cada turno. Si no hay ninguna, el contexto le pide a la IA leer dos o tres páginas representativas y armarla.
+- La herramienta nueva `wiki_save_style` `{ notes: [string] }` **reemplaza** la guía entera:
+  - la IA manda las pautas que siguen valiendo más las nuevas, así puede unir o corregir las que se contradicen;
+  - límites: como mucho 40 pautas de 400 caracteres y 6000 en total (`style_args`); se quitan las repetidas y, si se pasa, el error le pide resumir;
+  - no pide confirmación porque no cambia páginas, y no cuenta como cambio de datos (la wiki no recarga nada).
+- Indicaciones del prompt (`prompt_guidance::wiki`):
+  - mantener la wiki uniforme según la guía y las páginas de alrededor;
+  - guardar la guía cuando aparece una convención nueva o el Owner corrige el estilo;
+  - un pedido para una sola página no cambia la guía; si no está claro, preguntar.
+
+**Contrato.**
+- Herramienta `wiki_save_style`: alcance `Wiki`, política `ToolPolicy::Wiki`, `read_only: false`, `requires_confirmation: false`. Devuelve `{ ok, changed, path, notes, note }`.
+- `wiki_read_page` agrega `around: [{ position, path, title }]`.
+- El cliente React no cambia.
+
+**Backend.**
+- `backend-core/src/public_spaces/assistant.rs`:
+  - herramienta y guía: `STYLE_TOOL`, `style_path`, `parse_style`, `render_style`, `style_args`;
+  - páginas de alrededor: `Around` y `pages_around`, más `excerpt`;
+  - contexto: `TurnContext` y `context_block`, que ahora recibe la estructura.
+- `catalog.rs` registra la herramienta. `tool_schemas.json` tiene su esquema y la descripción nueva de `wiki_read_page`.
+- `app/src/public_spaces/assistant.rs`:
+  - `read_style` y `edited_source`;
+  - `turn_context` con las páginas de alrededor y la guía;
+  - `read` con `around`;
+  - `save_style`, que escribe la nota con `library_documents`, solo si cambió. Funciona igual en desktop y en SAF.
+- `backend_runtime.rs` suma la herramienta a `supported_tool_names`.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 945 aprobados. Casos nuevos:
+  - `the_turn_sees_the_pages_around_the_open_one_and_the_style_guide`;
+  - `the_style_guide_is_a_short_list_the_owner_can_correct`;
+  - `the_wiki_assistant_keeps_the_wiki_uniform_and_its_style_guide`;
+  - la lista de herramientas de la wiki en `catalog`.
+- `cargo test -p notia-app --lib public_spaces`: 16 aprobados. El caso nuevo `each_turn_sees_the_pages_around_and_the_style_guide_it_keeps` comprueba sobre una biblioteca real:
+  - el principio de la página siguiente y de la anterior;
+  - el aviso sin guía;
+  - el guardado sin confirmación en `.agent/wikis/wiki.md`;
+  - que la guía sobrevive a «Nuevo chat»;
+  - que una corrección a mano del Owner llega al turno siguiente;
+  - que la guía no es una página de la wiki.
+- `cargo test -p notia-app --lib backend_runtime`: 17 aprobados. Clippy, sin avisos nuevos.
+- Pendiente:
+  - probar con el modelo real sobre una wiki real: que arme la guía en el primer pedido y la respete en los siguientes;
+  - Windows.
+  - Android no aplica, porque ahí no corre el servidor de la wiki.
+
 ## Estado sincronizado de esta iteración: chat de IA de la wiki
 
 **Pedido.** En la wiki pública, con la sesión del Owner, un chat de IA desplegable a la derecha que funcione como asistente de escritura: leer, sugerir y modificar páginas, solo con el contexto de esa wiki, persistente y compartido entre todas sus páginas.
@@ -1291,6 +1595,60 @@ HTML del sitio: el marcado de las pestañas de GitBook con la clase `ps-multicod
   - borrar de verdad una carpeta en la wiki real;
   - Windows con pantalla táctil (pulsación larga).
 
+## Estado sincronizado de esta iteración: cambiar el nombre de una página de la wiki con clic derecho (2026-12-09)
+
+**Pedido.** En la wiki se le cambia el nombre a una página con el clic derecho, desde un menú.
+
+**Decisión.**
+- El menú del clic derecho del índice (`IndexContextMenu`) ahora tiene dos opciones para una página: **Cambiar nombre** y **Eliminar página**. Una carpeta sigue con **Eliminar carpeta** sola. Se abre en las mismas condiciones que antes: página abierta en **Editar**, clic derecho, pulsación larga o Shift+F10. Las flechas, Inicio y Fin recorren las opciones.
+- Alternativa visible para touch: **Cambiar nombre** en la barra de la página abierta, junto a **Eliminar**.
+- Cambiar el nombre hace lo mismo que el nombre de una página nueva:
+  - cambia el título que lee el sitio (`document_title`): la propiedad `title` si la página la tiene, o si no su primer encabezado `# `;
+  - renombra el archivo a `entry_name(título).md` en su misma carpeta, así que cambia la dirección de la página.
+  - Una página sin `title` ni encabezado toma el título del nombre de archivo, así que solo se renombra el archivo.
+- Se aplica enseguida, sin Merge, como mover o eliminar:
+  - la versión pendiente, si existe, recibe el mismo título y se muda a la ruta nueva;
+  - si su base era la revisión anterior de la nota, pasa a la nueva, así Merge no lo toma por una edición hecha en Notia.
+- Un nombre que solo cambia mayúsculas conserva el archivo y cambia solo el título, porque Windows y Android verían el mismo archivo y el renombre fallaría.
+- Rust rechaza:
+  - un nombre vacío o inválido (`InvalidInput`);
+  - un nombre que ya usa otra página de la carpeta (`Conflict`, el archivo queda intacto);
+  - una página fuera del espacio (`Forbidden`);
+  - una página que el espacio publica por su ruta como archivo suelto (`Forbidden`), porque con otro nombre saldría del espacio.
+- Límite conocido: los enlaces a la página escritos en el cuerpo de otras notas (`[[ruta]]`) no se reescriben, igual que al mover una página o renombrarla desde el explorador. Sí se reescriben la página siguiente y la anterior de sus vecinas.
+
+**Contrato.** `POST /api/owner/rename` `{ path, title }` → `{ path, url }` (sesión del Owner, misma política que el resto de `/api/owner/*`).
+
+**Backend.**
+- `backend-core/src/public_spaces/editing.rs`: `with_title(source, title)` escribe el título donde lo lee `document_title`.
+- `app/src/public_spaces/owner.rs`:
+  - `rename_file` renombra con `mutate_entry_at("rename")`, el mismo renombre del explorador (respeta `#System`, SAF en Android), y muda la versión pendiente;
+  - `retitle` escribe el título en la nota y en la versión pendiente;
+  - `rename` toma el orden de lectura antes de renombrar, y después reescribe la cadena con la ruta nueva (`relink`) y llama a `refresh`.
+- `server.rs` agrega la ruta.
+
+**Interfaz.**
+- `publicSpaceClient.renameOwnerPage`.
+- `IndexContextMenu` recibe `onRename` (nulo en Vista previa) y navega con el teclado.
+- `IndexEditing.onRename` en `SpaceSidebar`.
+- `NameDialog` acepta `initialName` (el nombre actual, seleccionado) y `busyLabel`. No envía un nombre sin cambios.
+- `PublicSpaceApp.renamePage`:
+  1. guarda el editor;
+  2. llama a Rust;
+  3. si la página renombrada es la abierta, reemplaza la dirección por la nueva y recarga el editor;
+  4. recarga el índice y la página.
+- Un error, como un nombre ocupado, queda en el diálogo.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 942 aprobados. Caso nuevo `a_new_title_goes_where_the_site_reads_it`.
+- `cargo test -p notia-app --lib public_spaces::owner`: 10 aprobados. El caso nuevo `a_renamed_page_changes_title_and_file_and_keeps_its_place` comprueba sobre una biblioteca real:
+  - página publicada con cambios pendientes: título y archivo nuevos, vecina reenlazada, orden y siguiente del lector, versión pendiente mudada y Merge sin conflicto;
+  - cambio de solo mayúsculas;
+  - nombre ocupado, nombre vacío y página fuera del espacio.
+- `npx vitest run src/modules/public-space`: 33 aprobados. Caso nuevo de renombre por menú y por barra (nombre inicial, error en el diálogo, nueva dirección) y foco con flechas en el menú.
+- `tsc` y ESLint, sin errores. Clippy, sin avisos nuevos.
+- Pendiente: probarlo en la wiki real con la sesión del Owner, y en Windows con pantalla táctil (pulsación larga). Android no aplica, porque allí no corre el servidor de la wiki.
+
 ## Estado sincronizado de esta iteración: bloque spoiler
 
 **Pedido.** El editor Markdown (Milkdown) tiene un bloque spoiler: una sección con otros bloques adentro que se ve borrosa hasta que se la toca. Está borrosa cada vez que se abre la nota o la página.
@@ -1348,6 +1706,32 @@ HTML del sitio: el marcado de las pestañas de GitBook con la clase `ps-multicod
   - probarlo en un Android real, con teclado virtual y cursor dentro del spoiler.
 
 ## Estado sincronizado de esta iteración: mover páginas de la wiki arrastrándolas
+
+**Métricas de lectores (2026-12-14).** Con la sesión del Owner, el botón **Métricas** (al lado de **Cerrar sesión**) abre una página propia, `/.notia/metricas`, con los lectores únicos, de dónde leen (país y provincia), con qué dispositivo, cuántas veces entraron y qué parte de las páginas publicadas visitaron. Permite buscar un lector por su código o por su nota, y anotar a cada uno. Rust cuenta, filtra y guarda todo; React manda la visita y dibuja la respuesta.
+- **Lector único.** El sitio guarda en `localStorage` (`notia-wiki-visitor`) un id de 32 hex al azar la primera vez que el navegador abre la wiki (`crypto.getRandomValues`: `randomUUID` exige HTTPS y la wiki es HTTP). Sin almacenamiento no se manda nada, porque cada visita parecería un lector nuevo. El id solo dice que volvió el mismo navegador: otro navegador, otro dispositivo o borrar los datos del sitio cuentan como otro lector.
+- **Lugar de origen: zona horaria, no IP.** Se eligió la zona IANA del navegador (`Intl.DateTimeFormat().resolvedOptions().timeZone`) porque no manda la IP de los lectores a un tercero ni exige una base de IPs de ~130 MB. `metrics::place_of_time_zone` la traduce con `defaults/time_zone_countries.tsv`, generada de `zone.tab` y de los enlaces de `tzdata.zi` (base IANA, dominio público), que incluye los nombres viejos que todavía da Chrome (`America/Buenos_Aires`). En Argentina cada zona nombra las provincias que cubre según `zone.tab` («Córdoba, Santa Fe, Entre Ríos…», «Catamarca o Chubut»); fuera de Argentina solo el país. Limitación: casi todos los dispositivos argentinos usan `America/Argentina/Buenos_Aires` aunque estén en otra provincia, así que «Buenos Aires o CABA» suele significar «Argentina». Una zona sin país (`UTC`, `Etc/GMT+3`) queda como «Sin datos». React traduce el código de país a su nombre con `Intl.DisplayNames('es')` (solo presentación).
+- **Dispositivo.** `public_spaces::devices::device_of(user_agent, touch)` lee la cabecera `User-Agent` de `POST /api/visit` y guarda solo tres categorías, sin versiones: tipo (`Phone`, `Tablet`, `Computer`; un Android sin `Mobile` es tableta), sistema (Android, iOS, iPadOS, Windows, ChromeOS, macOS, Linux) y navegador (Samsung Internet, Edge, Opera, Firefox, Chrome, Safari, buscados del más específico al más general). La cabecera no se guarda, porque junta detalles que identifican al lector aunque borre su código. El sitio manda `touch` (`navigator.maxTouchPoints > 1`) porque Safari en iPad dice ser una Mac. El modelo no se lee: Chrome en Android lo reemplaza por `K` y un iPhone nunca lo dice. Se guarda el último dispositivo de cada lector.
+- **Visita.** Rust abre una visita nueva cuando el lector abre una página después de 30 minutos sin abrir ninguna (`VISIT_GAP_MS`). El porcentaje de páginas es, por lector, las páginas que abrió y siguen publicadas sobre las publicadas ahora (`site.order()` del lector, sin borradores); una página despublicada o borrada deja de contar. «Leído en promedio» es el promedio de esos porcentajes.
+- **El Owner no cuenta.** `POST /api/visit` `{ visitor, timeZone, page }` responde `{ counted: false }` a cualquier conexión de esta computadora (`Caller::this_computer`, loopback, con cualquier `Host`). Además el sitio no la manda cuando `/api/owner/session` dice `available` (esta computadora), y espera esa respuesta antes de mandar la primera. Desde otro dispositivo el Owner es un lector más: no hay forma de distinguirlo.
+- **Límites.** La ruta exige JSON (415 si no), así que la página de otro sitio no puede mandarla sin el preflight de CORS, que el servidor no contesta. Corre el límite de 600 pedidos por minuto por IP. `is_visitor_id` acepta 16 a 64 caracteres `[A-Za-z0-9_-]`. Solo cuenta una página que el sitio del lector muestra (`site.page_path`). Se guardan hasta 5.000 lectores (al pasarlo sale el que leyó hace más tiempo, y uno con nota solo si todos tienen) y 2.000 páginas por lector. La IP no se guarda.
+- **Persistencia.** `app/src/public_spaces/metrics.rs`: un JSON por espacio en `app_data/public-spaces/metrics/<sha256 del id>.json`, en memoria (`PublicSpacesState::metrics`) desde la primera lectura. Se escribe como mucho cada 5 s (`WRITE_INTERVAL`); abrir las métricas escribe lo que esperaba. Si Notia se cierra, se pueden perder las lecturas de esos últimos segundos. Borrar un espacio no borra su archivo de métricas.
+- **Vista y búsqueda.** `GET /api/owner/metrics?q=` (sesión del Owner) → `SpaceMetrics::view(published, query)`: `visitors`, `visits`, `pageCount`, `averageCoverage`, `places` (país, región, lectores, visitas), `devices` (`kinds`, `systems`, `browsers`: `label`, lectores, visitas), `readers` y `matching`. Los conteos van de más a menos lectores, con «Sin datos» al final. Los totales, lugares y dispositivos cuentan siempre a todos; `readers` lista solo los que coinciden con `q`: su código empieza con `q` o su nota la contiene, sin distinguir mayúsculas. Lista hasta 200 (`MAX_LISTED_READERS`), el último en leer primero, y `matching` dice cuántos coinciden. Cada lector lleva `id` (entero, para la nota), `tag` (sus 8 primeros caracteres, el código que ve el Owner), `note`, lugar, `device`/`system`/`browser`, visitas, `firstSeen`, `lastSeen`, `pagesRead` y `coverage`.
+- **Nota.** `POST /api/owner/metrics/note` `{ id, note }` (sesión del Owner y la política de cambios de `/api/owner/*`) → `SpaceMetrics::set_note`: recorta los espacios, borra la nota si queda vacía, rechaza más de 500 caracteres y un lector que ya no está. Se escribe a disco enseguida, sin la espera de 5 s; si la escritura falla, devuelve error.
+- **Página.** `/.notia/metricas` (`METRICS_PATH`) no puede ser una nota publicada, porque `.notia` guarda los datos de la biblioteca; el servidor sirve el sitio para cualquier ruta que no sea `/api`, `/files` ni `/assets`. En esa ruta `PublicSpaceApp` no pide página ni manda visita, y muestra `MetricsPage` al Owner. A otro le muestra «Solo el Owner ve las métricas» cuando conoce la sesión. Desde 1280 px la página toma también la columna de «En esta página» (`data-view="metrics"`). `MetricsPage` muestra **Actualizar**, las cuatro tarjetas, «Lugar de origen», «Dispositivos» (tres tablas: Tipo, Sistema, Navegador) y «Lectores», con el buscador (300 ms de pausa; deja los resultados anteriores mientras busca, con `aria-busy`) y una tabla: código, nota con su botón visible **Agregar nota**/**Editar** (44 px con el dedo), lugar, dispositivo, visitas, última visita y barra de páginas visitadas. `NoteDialog` (en `OwnerDialogs`) edita la nota. Las tablas se desplazan de costado en pantallas angostas. En el teléfono el botón de la barra muestra solo el ícono, como **IA**, y está marcado mientras la página está abierta. Antes de ir a las métricas se guarda lo que tenía el editor.
+- **Plataforma.** Los servidores de la wiki existen en Windows y Linux; en Android el módulo no se compila, como el resto del servidor. El lector puede abrir la wiki desde cualquier navegador, también uno de Android.
+- Pruebas: siete de `public_spaces::metrics` (núcleo: zonas, visitas, dispositivos, búsqueda y nota, páginas despublicadas, ids, límite con nota), tres de `public_spaces::devices` (cabeceras reales, iPad, cabecera desconocida), `the_metrics_outlive_the_app` (persistencia y nota), `a_reader_counts_and_this_computer_does_not` (ruta, con dispositivo), una de `PublicSpaceApp.test.tsx` (id y zona en cada página) y tres de `PublicSpaceOwner.test.tsx` (página propia; búsqueda y nota; un lector no ve el botón ni la página). Pendiente: probarlo a mano desde otro dispositivo de la red, en Android y en WebView2/WebKitGTK.
+
+**Etiquetas «Merge» y «Sin publicar» (2026-12-13).** El índice del Owner marca lo que espera. Rust lo calcula y React solo lo dibuja.
+- `Site::space_view_with(pending)` recibe las rutas, en minúsculas, de las páginas con versión pendiente. Cada entrada del Owner lleva `unpublished` (su propio `draft`) y `merge` (está en `pending`), cada una sumada con las de sus hijos (`Waiting`). Cada grupo lleva las de sus entradas. Así una carpeta o un grupo heredan las etiquetas de cualquier página que tengan adentro, a cualquier profundidad. `space_view()` es la misma vista sin pendientes, y la vista del lector no trae ninguno de los dos campos.
+- `pending::paths(app, library_id)` lista `public-spaces/pending/*.json` y se queda con las páginas de esa biblioteca. El servidor lo usa solo en `/api/space` del Owner.
+- `SpaceSidebar` dibuja `WaitingTags` (chips `ps-nav-tag`: «Merge» con `--ps-info` y «Sin publicar» con `--ps-warning`) después del título de la fila y en el encabezado del grupo. Reemplaza al texto « · sin publicar» que agregaba el CSS. El índice ya se recargaba después de guardar (con demora), publicar, hacer Merge o descartar, así que las etiquetas siguen esos cambios.
+- Pruebas: `the_owner_index_tags_what_waits_and_the_folders_that_hold_it` (núcleo), `the_owner_index_tags_the_pages_waiting_for_merge` (app, con un guardado real) y una de `PublicSpaceOwner.test.tsx`.
+
+**Carpetas (2026-12-13).** En **Editar**, los grupos y las carpetas del índice también tienen asa y se ordenan entre las entradas de su mismo nivel. El índice no guarda un orden de carpetas: muestra cada una donde cae su primera página en el orden de lectura (`first_position`). Por eso mover una carpeta es mover su bloque de páginas, que en `SpaceIndex.order` es contiguo, y reencadenar todo con `relink`, como al mover una página.
+- Núcleo: `editing::plan_folder_move(order, folder, target, group)` saca el bloque y lo pone antes o después de una página o carpeta hermana (mismo `parent_folder`). Rechaza `Inside` y los destinos de otro nivel. Un grupo (`group`: carpeta directa de una carpeta publicada, `is_space_folder` de su padre) solo va junto a otro grupo, porque el índice siempre muestra primero las páginas sueltas. `DropTarget` suma `AfterFolder`, que `plan_move` también acepta para una página (después de la última página de la carpeta, en su carpeta madre).
+- App: `POST /api/owner/move-folder` `{ folder, placement: before|after, page | target }` (`owner::move_folder`). Exige que la carpeta y la carpeta destino sean `is_deletable_folder` (dentro del espacio y nunca una carpeta publicada). La carpeta no cambia en disco: no se renombra ni se mueve nada, y el cambio se aplica enseguida, sin Merge.
+- Frontend: `useIndexDrag` arrastra `page` o `folder`. Una carpeta se suelta antes o después de la fila, nunca adentro; las filas de la propia carpeta no son destino. Las flechas buscan la entrada hermana en el DOM (el `li` o la `section` vecina). `SpaceSidebar` pone `FolderGrip` en las filas de carpeta y en los encabezados de grupo. `IndexEditing.onMoveFolder` es `null` en **Vista previa**.
+- Pruebas: `a_folder_moves_with_its_pages_among_its_siblings`, `a_page_dropped_after_a_folder_goes_after_its_pages` (núcleo), `a_dragged_folder_takes_its_place_among_its_siblings` (app) y dos de `PublicSpaceOwner.test.tsx` (puntero y flechas). Pendiente: probarlo a mano en la wiki real, con el dedo en Android y con carpetas anidadas.
 
 **Pedido.** El Owner arrastra las páginas en el índice de la wiki para cambiarlas de lugar, también hacia dentro de una carpeta. Al moverlas, `nextPage` y `previousPage` se ajustan solos.
 

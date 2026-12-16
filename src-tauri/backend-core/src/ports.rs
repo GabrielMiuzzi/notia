@@ -1,4 +1,4 @@
-use super::context::BackendRequestContext;
+use super::context::{BackendRequestContext, BackendScope};
 use super::error::BackendError;
 use super::paths::{
     authorize_agent_path, normalize_prompt_file_name, AgentPathKind, ScopedAgentPath,
@@ -75,6 +75,12 @@ pub trait AgentStateRepository: Send + Sync {
         Ok(None)
     }
 
+    /// The note of rules the Owner wrote for the wiki whose chat runs the
+    /// turn `request_id`; none outside the turn of a wiki or without rules.
+    fn load_wiki_rules(&self, _library_id: &str, _request_id: &str) -> Result<Option<String>, BackendError> {
+        Ok(None)
+    }
+
     /// The agent's own thoughts (`.agent/memory/thoughts.md`), stored once
     /// per library like the memory.
     fn load_thoughts(&self, _library_id: &str) -> Result<Option<String>, BackendError> {
@@ -142,6 +148,20 @@ pub fn load_rules_for_context(
     let authorized = authorize_agent_path(context, ".agent/memory/rules.md")?;
     debug_assert_eq!(authorized.path().kind(), AgentPathKind::Rules);
     state.load_rules(authorized.library_id())
+}
+
+/// The rules of the wiki whose chat runs this turn: only for a turn of a
+/// wiki's chat, which runs as the library's Owner. They stand in for the
+/// library's `rules.md`, read with its same authorization.
+pub fn load_wiki_rules_for_context(
+    state: &dyn AgentStateRepository,
+    context: &BackendRequestContext,
+) -> Result<Option<String>, BackendError> {
+    if context.scope != BackendScope::Wiki || !context.actor.is_library_owner() {
+        return Ok(None);
+    }
+    let authorized = authorize_agent_path(context, ".agent/memory/rules.md")?;
+    state.load_wiki_rules(authorized.library_id(), &context.request_id)
 }
 
 pub fn load_skills_for_context(

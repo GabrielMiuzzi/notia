@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import type { PageMove, PublicNavEntry, PublicNavGroup } from '../services/publicSpaceClient'
-import { IndexContextMenu, type IndexDeletion, type IndexMenu } from './IndexContextMenu'
+import type { FolderMove, PageMove, PublicNavEntry, PublicNavGroup } from '../services/publicSpaceClient'
+import { IndexContextMenu, type IndexDeletion, type IndexMenu, type IndexPage } from './IndexContextMenu'
 import { ghostTransform, useIndexDrag } from './useIndexDrag'
 
 function containsUrl(entry: PublicNavEntry, url: string): boolean {
@@ -14,11 +14,15 @@ export interface IndexEditing {
   onAddGroup: () => void
   /** `null` in «Vista previa»: the index shows no grips. */
   onMovePage: ((move: PageMove) => void) | null
+  /** A folder or group dragged among its siblings; `null` in «Vista previa». */
+  onMoveFolder: ((move: FolderMove) => void) | null
   /** `null` in «Vista previa»: no right-click menu nor «Eliminar carpeta». */
   onDelete: ((target: IndexDeletion) => void) | null
+  /** «Cambiar nombre» of a page in the right-click menu; `null` in «Vista previa». */
+  onRename: ((page: IndexPage) => void) | null
 }
 
-/** The `data-entry-*` a row carries so its right-click menu knows what it deletes. */
+/** The `data-entry-*` a row carries so its right-click menu knows what it renames or deletes. */
 function entryData(kind: IndexDeletion['kind'], path: string | null | undefined, title: string, editing: IndexEditing | null) {
   return editing?.onDelete && path ? { 'data-entry-kind': kind, 'data-entry-path': path, 'data-entry-title': title } : {}
 }
@@ -36,6 +40,22 @@ function entryAt(element: Element | null): { target: IndexDeletion; row: HTMLEle
 }
 
 type GripProps = ReturnType<typeof useIndexDrag>['gripProps']
+
+/** The Owner's tags of an entry, as Rust sets them: a page, or a page
+ * inside the folder or group, waits for Merge or to be published. */
+function WaitingTags({ waiting, folder }: { waiting: { merge?: boolean; unpublished?: boolean }; folder: boolean }) {
+  if (!waiting.merge && !waiting.unpublished) return null
+  return (
+    <span className="ps-nav-tags">
+      {waiting.merge ? (
+        <span className="ps-nav-tag" data-tag="merge" title={folder ? 'Adentro hay páginas con cambios esperando Merge' : 'Tiene cambios esperando Merge'}>Merge</span>
+      ) : null}
+      {waiting.unpublished ? (
+        <span className="ps-nav-tag" data-tag="unpublished" title={folder ? 'Adentro hay páginas sin publicar' : 'Solo la ves vos: falta publicarla'}>Sin publicar</span>
+      ) : null}
+    </span>
+  )
+}
 
 function GripIcon() {
   return (
@@ -100,13 +120,28 @@ function AddMenu({ label, folder, editing }: { label: string; folder: string; ed
   )
 }
 
+/** The grip of a folder or a group: it moves among the pages and folders of its level. */
+function FolderGrip({ folder, title, grip }: { folder: string; title: string; grip: GripProps }) {
+  return (
+    <button
+      type="button"
+      className="ps-nav-grip"
+      aria-label={`Mover la carpeta ${title}`}
+      title="Arrastrá para cambiar el orden de la carpeta. Con el teclado: flechas arriba y abajo."
+      {...grip('folder', folder, title)}
+    >
+      <GripIcon />
+    </button>
+  )
+}
+
 interface EntryProps {
   entry: PublicNavEntry
   currentUrl: string
   depth: number
   onNavigate: (url: string) => void
   editing: IndexEditing | null
-  /** The Owner's grip, to drag the page; `null` for a reader and in «Vista previa». */
+  /** The Owner's grip, to drag the page or the folder; `null` for a reader and in «Vista previa». */
   grip: GripProps | null
   dragged: string | null
 }
@@ -153,7 +188,7 @@ function NavItem({ entry, currentUrl, depth, onNavigate, editing, grip, dragged 
         data-active={active || undefined}
         data-drop-page={pagePath ?? undefined}
         data-drop-folder={dropFolder}
-        data-dragging={(pagePath !== null && pagePath === dragged) || undefined}
+        data-dragging={((pagePath ?? dropFolder) !== undefined && (pagePath ?? dropFolder) === dragged) || undefined}
         {...(entry.folder ? entryData('folder', entry.folder, entry.title, editing) : entryData('page', entry.path, entry.title, editing))}
       >
         {pagePath && grip ? (
@@ -162,12 +197,15 @@ function NavItem({ entry, currentUrl, depth, onNavigate, editing, grip, dragged 
             className="ps-nav-grip"
             aria-label={`Mover ${entry.title}`}
             title="Arrastrá para mover la página. Con el teclado: flechas arriba y abajo."
-            {...grip(pagePath, entry.title)}
+            {...grip('page', pagePath, entry.title)}
           >
             <GripIcon />
           </button>
+        ) : dropFolder && grip ? (
+          <FolderGrip folder={dropFolder} title={entry.title} grip={grip} />
         ) : grip ? <span className="ps-nav-grip-space" aria-hidden="true" /> : null}
         {label}
+        <WaitingTags waiting={entry} folder={Boolean(entry.folder)} />
         {editing && entry.folder ? <AddMenu label={entry.title} folder={entry.folder} editing={editing} /> : null}
         {hasChildren ? (
           <button
@@ -204,13 +242,16 @@ interface SpaceSidebarProps {
 
 /** The index of the space, as GitBook's left column. */
 export function SpaceSidebar({ groups, currentUrl, onNavigate, editing = null, rootFolder = null }: SpaceSidebarProps) {
-  const { navRef, ghostRef, dragged, gripProps } = useIndexDrag((move) => editing?.onMovePage?.(move))
+  const { navRef, ghostRef, dragged, gripProps } = useIndexDrag(
+    (move) => editing?.onMovePage?.(move),
+    (move) => editing?.onMoveFolder?.(move),
+  )
   const grip = editing?.onMovePage ? gripProps : null
   const onDelete = editing?.onDelete ?? null
   const [menu, setMenu] = useState<IndexMenu | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
   // A right click, a long press (Chromium sends it as `contextmenu`) or
-  // Shift+F10 on a row: its delete menu instead of the browser's.
+  // Shift+F10 on a row: its menu (rename, delete) instead of the browser's.
   const openMenu = (event: ReactMouseEvent) => {
     const found = onDelete ? entryAt(event.target as Element) : null
     if (!found) return
@@ -233,9 +274,12 @@ export function SpaceSidebar({ groups, currentUrl, onNavigate, editing = null, r
               className="ps-nav-group-head"
               data-drop-folder={(grip && group.folder) || undefined}
               data-drop-inside-only={(grip && group.folder) ? '' : undefined}
+              data-dragging={(group.folder && group.folder === dragged?.path) || undefined}
               {...entryData('folder', group.folder, group.title, editing)}
             >
+              {grip && group.folder ? <FolderGrip folder={group.folder} title={group.title} grip={grip} /> : null}
               <h2 className="ps-nav-group-title">{group.title}</h2>
+              <WaitingTags waiting={group} folder />
               {editing && group.folder ? <AddMenu label={group.title} folder={group.folder} editing={editing} /> : null}
             </div>
           ) : null}
@@ -252,7 +296,7 @@ export function SpaceSidebar({ groups, currentUrl, onNavigate, editing = null, r
           <button type="button" className="ps-owner-link" onClick={editing.onAddGroup}><PlusIcon />Nuevo grupo</button>
         </div>
       ) : null}
-      {menu && onDelete ? <IndexContextMenu menu={menu} onDelete={onDelete} onClose={closeMenu} /> : null}
+      {menu && onDelete ? <IndexContextMenu menu={menu} onRename={editing?.onRename ?? null} onDelete={onDelete} onClose={closeMenu} /> : null}
       {dragged ? <div className="ps-drag-ghost" ref={ghostRef} aria-hidden="true" style={{ transform: ghostTransform(dragged.x, dragged.y) }}>{dragged.title}</div> : null}
     </nav>
   )

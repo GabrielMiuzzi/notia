@@ -93,13 +93,17 @@ interface NameDialogProps {
   confirmLabel: string
   /** Explains where it goes. */
   hint?: string
+  /** The name it starts with (the current one, to rename). */
+  initialName?: string
+  /** What the confirm button says while it runs. */
+  busyLabel?: string
   onSubmit: (name: string) => Promise<void>
   onClose: () => void
 }
 
-/** Asks the name of a new page, group or folder. */
-export function NameDialog({ title, label, confirmLabel, hint, onSubmit, onClose }: NameDialogProps) {
-  const [name, setName] = useState('')
+/** Asks the name of a new page, group or folder, or the new name of a page. */
+export function NameDialog({ title, label, confirmLabel, hint, initialName = '', busyLabel = 'Creando…', onSubmit, onClose }: NameDialogProps) {
+  const [name, setName] = useState(initialName)
   const { busy, error, submit } = useSubmit(() => onSubmit(name.trim()))
   return (
     <DialogFrame title={title} onClose={onClose}>
@@ -107,12 +111,12 @@ export function NameDialog({ title, label, confirmLabel, hint, onSubmit, onClose
         {hint ? <p className="ps-dialog-text">{hint}</p> : null}
         <label className="ps-field">
           <span>{label}</span>
-          <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={120} required />
+          <input autoFocus onFocus={(event) => event.currentTarget.select()} value={name} onChange={(event) => setName(event.target.value)} maxLength={120} required />
         </label>
         {error ? <p className="ps-dialog-error" role="alert">{error}</p> : null}
         <div className="ps-dialog-actions">
           <button type="button" className="ps-button" onClick={onClose} disabled={busy}>Cancelar</button>
-          <button type="submit" className="ps-button ps-button--primary" disabled={busy || !name.trim()}>{busy ? 'Creando…' : confirmLabel}</button>
+          <button type="submit" className="ps-button ps-button--primary" disabled={busy || !name.trim() || name.trim() === initialName.trim()}>{busy ? busyLabel : confirmLabel}</button>
         </div>
       </form>
     </DialogFrame>
@@ -144,6 +148,36 @@ export function ConfirmDialog({ title, message, confirmLabel, busyLabel = 'Elimi
         <button type="button" className="ps-button" onClick={onClose} disabled={busy}>Cancelar</button>
         <button ref={confirmRef} type="button" className={`ps-button ps-button--${tone}`} disabled={busy} onClick={() => void submit()}>{busy ? busyLabel : confirmLabel}</button>
       </div>
+    </DialogFrame>
+  )
+}
+
+interface NoteDialogProps {
+  /** The reader's tag. */
+  tag: string
+  initialNote: string
+  onSubmit: (note: string) => Promise<void>
+  onClose: () => void
+}
+
+/** The Owner's note of a wiki reader, to know who they are. */
+export function NoteDialog({ tag, initialNote, onSubmit, onClose }: NoteDialogProps) {
+  const [note, setNote] = useState(initialNote)
+  const { busy, error, submit } = useSubmit(() => onSubmit(note.trim()))
+  return (
+    <DialogFrame title={`Nota del lector ${tag}`} onClose={onClose}>
+      <form className="ps-dialog-form" onSubmit={(event) => void submit(event)}>
+        <p className="ps-dialog-text">Solo vos la ves. Sirve para recordar quién es («Ana, del curso de C») y para encontrarlo con la búsqueda. Dejala vacía para borrarla.</p>
+        <label className="ps-field">
+          <span>Nota</span>
+          <textarea autoFocus value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} rows={4} />
+        </label>
+        {error ? <p className="ps-dialog-error" role="alert">{error}</p> : null}
+        <div className="ps-dialog-actions">
+          <button type="button" className="ps-button" onClick={onClose} disabled={busy}>Cancelar</button>
+          <button type="submit" className="ps-button ps-button--primary" disabled={busy || note.trim() === initialNote.trim()}>{busy ? 'Guardando…' : 'Guardar'}</button>
+        </div>
+      </form>
     </DialogFrame>
   )
 }

@@ -89,6 +89,7 @@ fn route(command: &str) -> Option<Route> {
         "backend_sync_page_link" => backend_sync_page_link,
         "markdown_blocks_resolve" => markdown_blocks_resolve,
         "markdown_set_page_mode" => markdown_set_page_mode,
+        "markdown_svg_prepare" => markdown_svg_prepare,
         "backend_preview_editor_preferences" => backend_preview_editor_preferences,
         "markdown_ink_load" => markdown_ink_load,
         "markdown_ink_add" => markdown_ink_add,
@@ -334,6 +335,7 @@ fn route(command: &str) -> Option<Route> {
         "public_spaces_save" => public_spaces_save,
         "public_space_candidates" => public_space_candidates,
         "public_space_open" => public_space_open,
+        "public_space_rules" => public_space_rules,
         "library_pick_directory" => library_pick_directory,
         "library_list_files" => library_list_files,
         "library_list_folders" => library_list_folders,
@@ -355,6 +357,14 @@ fn route(command: &str) -> Option<Route> {
         "diagnostics_report" => diagnostics_report,
         "client_status" => client_status,
         "device_capabilities" => device_capabilities,
+        "device_location_report" => device_location_report,
+        "device_locations" => device_locations,
+        "device_location_forget" => device_location_forget,
+        "device_location_request" => device_location_request,
+        "location_sharing_status" => location_sharing_status,
+        "location_sharing_set" => location_sharing_set,
+        "location_sharing_allow_always" => location_sharing_allow_always,
+        "location_sharing_send_now" => location_sharing_send_now,
         "sync_conflicts" => sync_conflicts,
         "sync_conflict_dismiss" => sync_conflict_dismiss,
         "diagnostics_save" => diagnostics_save,
@@ -424,6 +434,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "backend_sync_page_link",
     "markdown_blocks_resolve",
     "markdown_set_page_mode",
+    "markdown_svg_prepare",
     "backend_preview_editor_preferences",
     "markdown_ink_load",
     "markdown_ink_add",
@@ -651,6 +662,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "public_spaces_save",
     "public_space_candidates",
     "public_space_open",
+    "public_space_rules",
     "library_pick_directory",
     "library_list_files",
     "library_list_folders",
@@ -672,6 +684,14 @@ pub const COMMAND_NAMES: &[&str] = &[
     "sync_conflicts",
     "sync_conflict_dismiss",
     "device_capabilities",
+    "device_location_report",
+    "device_locations",
+    "device_location_forget",
+    "device_location_request",
+    "location_sharing_status",
+    "location_sharing_set",
+    "location_sharing_allow_always",
+    "location_sharing_send_now",
     "client_status",
     "diagnostics_report",
     "diagnostics_save",
@@ -766,6 +786,11 @@ pub const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "pick_copy_folder",
     // The sync of this device with its host.
     "client_status",
+    // The location of this device (a host receives it with `device_location_report`).
+    "location_sharing_status",
+    "location_sharing_set",
+    "location_sharing_allow_always",
+    "location_sharing_send_now",
     // The log of the process running on this device.
     "diagnostics_report",
     "diagnostics_save",
@@ -807,6 +832,7 @@ pub const PUBLISHED_COMMANDS: &[&str] = &[
     // page mode and the strokes over the ticket.
     "backend_preview_editor_preferences",
     "markdown_set_page_mode",
+    "markdown_svg_prepare",
     "markdown_ink_load",
     "markdown_ink_add",
     "markdown_ink_remove",
@@ -2227,6 +2253,10 @@ fn markdown_note_preview(app: &AppHandle, _window_label: &str, command: &str, ar
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::note_preview::markdown_note_preview(app, payload).await) })))
 }
 
+fn markdown_svg_prepare(_app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::markdown_svg::markdown_svg_prepare(arg(command, args, "payload")?))))
+}
+
 fn markdown_set_page_mode(_app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     Ok(Dispatch::Ready(reply_result(crate::note_page_mode::markdown_set_page_mode(arg(command, args, "payload")?))))
 }
@@ -2412,6 +2442,17 @@ fn public_space_open(app: &AppHandle, _window_label: &str, command: &str, args: 
     Ok(Dispatch::Ready(reply_result(crate::public_spaces::public_space_open(app.clone(), arg(command, args, "payload")?))))
 }
 
+fn public_space_rules(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (app, payload) = (app.clone(), arg(command, args, "payload")?);
+    Ok(Dispatch::Pending(Box::pin(async move {
+        reply_result(
+            crate::host::async_runtime::spawn_blocking(move || crate::public_spaces::public_space_rules(app, payload))
+                .await
+                .unwrap_or_else(|_| Err(crate::backend::BackendError::new(crate::backend::BackendErrorCode::Internal, "No se pudieron abrir las reglas de la wiki.", true))),
+        )
+    })))
+}
+
 fn library_pick_directory(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     let arg0 = app.clone();
     let arg1 = arg(command, args, "payload")?;
@@ -2532,6 +2573,45 @@ fn sync_conflict_dismiss(app: &AppHandle, _window_label: &str, command: &str, ar
 
 fn device_capabilities(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
     Ok(Dispatch::Ready(reply_value(crate::device_capabilities::device_capabilities(app))))
+}
+
+fn device_location_report(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::device_location::device_location_report(app, arg(command, args, "payload")?))))
+}
+
+fn device_locations(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_value(crate::device_location::device_locations(app))))
+}
+
+fn device_location_forget(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let device_id: String = arg(command, args, "deviceId")?;
+    Ok(Dispatch::Ready(reply_result(crate::device_location::device_location_forget(app, &device_id))))
+}
+
+fn device_location_request(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::device_location::device_location_request(app).await) })))
+}
+
+fn location_sharing_status(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_value(crate::device_location::location_sharing_status(app).await) })))
+}
+
+fn location_sharing_set(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let enabled: bool = arg(command, args, "enabled")?;
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::device_location::location_sharing_set(app, enabled).await) })))
+}
+
+fn location_sharing_allow_always(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_value(crate::device_location::location_sharing_allow_always(app).await) })))
+}
+
+fn location_sharing_send_now(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::device_location::location_sharing_send_now(app).await) })))
 }
 
 fn client_status(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {

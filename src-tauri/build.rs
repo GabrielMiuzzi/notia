@@ -12,6 +12,7 @@ fn main() {
         prepare_android_database_plugin();
         prepare_android_continuity_plugin();
         prepare_android_biometric_plugin();
+        prepare_android_location_plugin();
         prepare_android_backend_process();
         tauri_build::build()
     }
@@ -120,6 +121,48 @@ fn prepare_android_biometric_plugin() {
         std::fs::create_dir_all(parent).expect("failed to create Android biometric plugin directory");
     }
     std::fs::copy(source, destination).expect("failed to install Android biometric plugin source");
+}
+
+/// «Compartir la ubicación de este dispositivo»: the plugin that reads the
+/// position and the permissions it needs (in use and «todo el tiempo»).
+fn prepare_android_location_plugin() {
+    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("android")) {
+        return;
+    }
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("CARGO_MANIFEST_DIR is required");
+    let source = manifest_dir.join("resources/location/android/LocationPlugin.kt");
+    let app = manifest_dir.join("gen/android/app");
+    let destination = app.join("src/main/java/com/gabriel/notia/LocationPlugin.kt");
+    println!("cargo:rerun-if-changed={}", source.display());
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).expect("failed to create Android location plugin directory");
+    }
+    std::fs::copy(source, destination).expect("failed to install Android location plugin source");
+
+    let manifest_path = app.join("src/main/AndroidManifest.xml");
+    if let Ok(contents) = std::fs::read_to_string(&manifest_path) {
+        let mut updated = contents.clone();
+        for permission in [
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+        ] {
+            let quoted = format!("\"{permission}\"");
+            if updated.contains(&quoted) {
+                continue;
+            }
+            if let Some(start) = updated.find("<manifest") {
+                if let Some(relative_end) = updated[start..].find('>') {
+                    updated.insert_str(start + relative_end + 1, &format!("\n    <uses-permission android:name={quoted} />"));
+                }
+            }
+        }
+        if updated != contents {
+            std::fs::write(&manifest_path, updated).expect("failed to add the location permissions to the Android manifest");
+        }
+    }
 }
 
 /// «Backend en un proceso aparte»: the service of the process

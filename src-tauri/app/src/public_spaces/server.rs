@@ -26,7 +26,7 @@ use crate::server::http::{
 };
 use crate::server::rate::RateWindows;
 
-use super::{assistant, owner};
+use super::{assistant, metrics, owner};
 use super::PublicSpacesState;
 
 pub(super) const AVAILABLE: bool = true;
@@ -43,6 +43,8 @@ const SIGN_INS_PER_MINUTE: usize = 10;
 const OWNER_PAGE_SECURITY: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const SITE_ENTRY: &str = "public-space.html";
 const ASSISTANT_STREAM_ROUTE: &str = "/api/owner/assistant/stream";
+/// A reader opened a page: the metrics count it.
+const VISIT_ROUTE: &str = "/api/visit";
 /// The page runs only its own scripts; images may come from the web.
 const PAGE_SECURITY: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const XGRAPH_FRAME_ENTRY: &str = "public-space-xgraph.html";
@@ -69,11 +71,14 @@ struct Server {
 }
 
 /// Who asks: a reader, or someone on this computer (who may sign in as the
-/// Owner), and whether that one is signed in.
+/// Owner), and whether that one is signed in. `this_computer` is any
+/// connection from this computer, whatever `Host` it names: the readers'
+/// metrics leave it out.
 #[derive(Clone, Copy)]
 struct Caller {
     local: bool,
     owner: bool,
+    this_computer: bool,
 }
 
 /// Ids of the spaces whose server is listening.
@@ -171,7 +176,7 @@ fn serve(mut stream: TcpStream, server: &Server) {
             Ok(request) => {
                 let local = local_peer && names_this_computer(&request, server.port);
                 let owner = local && owner::is_signed_in(&server.app, &server.id, session_token(&request, server.port));
-                let caller = Caller { local, owner };
+                let caller = Caller { local, owner, this_computer: local_peer };
                 // The Owner's AI chat answers in lines while the agent works.
                 if let Some(space) = assistant_stream_space(server, &request, caller) {
                     assistant::serve_stream(&mut stream, &server.app, &space, http_body(&request));
@@ -249,10 +254,14 @@ fn body<T: serde::de::DeserializeOwned>(request: &[u8]) -> Result<T, crate::back
     serde_json::from_slice(http_body(request)).map_err(|_| crate::backend::BackendError::invalid_input("La solicitud no es válida."))
 }
 
+fn is_json(request: &[u8]) -> bool {
+    request_header_value(request, "content-type").is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"))
+}
+
 /// A change the browser sends on its own from another site (a form, an
 /// image) is not JSON, and a script of another site names its `Origin`.
 fn is_same_site_change(request: &[u8], port: u16) -> bool {
-    let json = request_header_value(request, "content-type").is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"));
+    let json = is_json(request);
     let origin_ok = request_header_value(request, "origin").is_none_or(|origin| {
         let origin = origin.trim_end_matches('/');
         ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| origin.eq_ignore_ascii_case(&format!("http://{name}:{port}")))
@@ -309,8 +318,17 @@ fn route_owner(server: &Server, request: &[u8], method: &str, path: &str, caller
         ("POST", "/api/owner/delete") => reply(body(request).and_then(|payload| owner::delete(app, &space, payload))),
         ("POST", "/api/owner/delete-folder") => reply(body(request).and_then(|payload| owner::delete_folder(app, &space, payload))),
         ("POST", "/api/owner/move") => reply(body(request).and_then(|payload| owner::move_page(app, &space, payload))),
+        ("POST", "/api/owner/move-folder") => reply(body(request).and_then(|payload| owner::move_folder(app, &space, payload))),
+        ("POST", "/api/owner/rename") => reply(body(request).and_then(|payload| owner::rename(app, &space, payload))),
         ("POST", "/api/owner/merge") => reply(body(request).and_then(|payload| owner::merge(app, &space, payload))),
         ("POST", "/api/owner/discard") => reply(body(request).and_then(|payload| owner::discard(app, &space, payload))),
+        ("GET", "/api/owner/metrics") => {
+            let query = request_query_param(request, "q").unwrap_or_default();
+            reply(super::snapshot(app, &server.id).map(|snapshot| metrics::view(app, &server.id, snapshot.site.order(), &query)))
+        }
+        ("POST", "/api/owner/metrics/note") => reply(body::<ReaderNotePayload>(request).and_then(|payload| {
+            metrics::set_note(app, &server.id, &payload.id, &payload.note).map(|()| serde_json::json!({ "ok": true }))
+        })),
         ("GET", "/api/owner/assistant") => json_response("200 OK", assistant::history(app, &space)),
         ("POST", "/api/owner/assistant/answer") => reply(body(request).and_then(|payload| assistant::control(app, &space, payload, false))),
         ("POST", "/api/owner/assistant/cancel") => reply(body(request).and_then(|payload| assistant::control(app, &space, payload, true))),
@@ -329,6 +347,9 @@ fn route(server: &Server, request: &[u8], caller: Caller) -> Vec<u8> {
     };
     if path.starts_with("/api/owner/") {
         return route_owner(server, request, method, &path, caller);
+    }
+    if method == "POST" && path == VISIT_ROUTE {
+        return record_visit(server, request, caller);
     }
     if method != "GET" {
         return response_with_headers("405 Method Not Allowed", "text/plain; charset=utf-8", "Este sitio es de solo lectura.".as_bytes(), &["Allow: GET"]);
@@ -352,6 +373,8 @@ fn route(server: &Server, request: &[u8], caller: Caller) -> Vec<u8> {
     };
     let site = snapshot.site_for(caller.owner);
     match path.as_str() {
+        // The Owner's index tags the pages with changes waiting for Merge.
+        "/api/space" if caller.owner => json_response("200 OK", site.space_view_with(&super::pending::paths(&server.app, &snapshot.space.library_id))),
         "/api/space" => json_response("200 OK", site.space_view()),
         "/api/page" => match request_query_param(request, "path").and_then(|url| {
             // The Owner reads a page with pending changes as it will be.
@@ -368,6 +391,57 @@ fn route(server: &Server, request: &[u8], caller: Caller) -> Vec<u8> {
             None => text_response("404 Not Found", "No existe."),
         },
         _ => not_found(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VisitPayload {
+    visitor: String,
+    #[serde(default)]
+    time_zone: Option<String>,
+    /// The page's URL path, as the site shows it.
+    #[serde(default)]
+    page: Option<String>,
+    /// Whether the screen is touch: tells an iPad from a Mac.
+    #[serde(default)]
+    touch: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct ReaderNotePayload {
+    id: String,
+    note: String,
+}
+
+/// A reader opened a page. The Owner's computer is not a reader, so what it
+/// sends is not counted. JSON keeps another site's page from sending it
+/// without asking the browser first.
+fn record_visit(server: &Server, request: &[u8], caller: Caller) -> Vec<u8> {
+    if caller.this_computer {
+        return json_response("200 OK", serde_json::json!({ "counted": false }));
+    }
+    if !is_json(request) {
+        return json_response("415 Unsupported Media Type", serde_json::json!({ "error": "La solicitud no es válida." }));
+    }
+    let payload: VisitPayload = match body(request) {
+        Ok(payload) => payload,
+        Err(error) => return error_reply(&error),
+    };
+    // Only a page readers see counts as read.
+    let page = payload.page.as_deref().and_then(|url| super::snapshot(&server.app, &server.id).ok()?.site.page_path(url));
+    let user_agent = request_header_value(request, "user-agent");
+    let reading = crate::backend::public_spaces::metrics::Reading {
+        visitor: &payload.visitor,
+        time_zone: payload.time_zone.as_deref(),
+        user_agent: user_agent.as_deref(),
+        touch: payload.touch,
+        page: page.as_deref(),
+        at: metrics::now_ms(),
+    };
+    match metrics::record(&server.app, &server.id, reading) {
+        Ok(()) => json_response("200 OK", serde_json::json!({ "counted": true })),
+        Err(message) => json_response("400 Bad Request", serde_json::json!({ "error": message })),
     }
 }
 
@@ -471,6 +545,31 @@ mod tests {
         assert!(!is_same_site_change(&request("Host: 127.0.0.1:52490\r\nContent-Type: application/x-www-form-urlencoded"), 52490));
         assert_eq!(session_token(&request("Cookie: a=1; notia_wiki_52490=abc"), 52490), Some("abc"));
         assert_eq!(session_token(&request("Cookie: notia_wiki_52491=abc"), 52490), None);
+    }
+
+    #[test]
+    fn a_reader_counts_and_this_computer_does_not() {
+        let (app, _space, folder) = super::super::owner::tests::setup();
+        let server = Server { app: app.clone(), id: "wiki".into(), port: 52599, stop: Default::default(), connections: AtomicUsize::new(0), rate: Mutex::new(RateWindows::default()) };
+        let visit = |content_type: &str, body: &str| {
+            let agent = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+            format!("POST /api/visit HTTP/1.1\r\nHost: 192.168.1.20:52599\r\nUser-Agent: {agent}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+        };
+        let reader = Caller { local: false, owner: false, this_computer: false };
+        let body = r#"{"visitor":"0123456789abcdef0123","timeZone":"Europe/Madrid","page":"/Wiki/uno","touch":true}"#;
+        let counted = |reply: Vec<u8>| String::from_utf8_lossy(&reply).contains(r#""counted":true"#);
+        assert!(counted(route(&server, &visit("application/json", body), reader)));
+        // The Owner's computer, signed in or not, is not a reader.
+        assert!(!counted(route(&server, &visit("application/json", body), Caller { local: true, owner: false, this_computer: true })));
+        // A form of another site is not JSON.
+        assert!(String::from_utf8_lossy(&route(&server, &visit("text/plain", body), reader)).starts_with("HTTP/1.1 415"));
+        let view = metrics::view(&app, "wiki", super::super::snapshot(&app, "wiki").expect("snapshot").site.order(), "");
+        assert_eq!(view["visitors"], 1);
+        assert_eq!(view["readers"][0]["country"], "ES");
+        assert_eq!(view["readers"][0]["pagesRead"], 1);
+        assert_eq!(view["readers"][0]["device"], "Teléfono");
+        assert_eq!(view["readers"][0]["system"], "Android");
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
     }
 
     #[test]

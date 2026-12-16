@@ -1,9 +1,12 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
-/** A page or a folder of the index the Owner deletes. */
+/** A page or a folder of the index the Owner renames or deletes. */
 export type IndexDeletion =
   | { kind: 'page'; path: string; title: string }
   | { kind: 'folder'; folder: string; title: string }
+
+/** A page of the index. */
+export type IndexPage = Extract<IndexDeletion, { kind: 'page' }>
 
 /** The menu open over a row of the index, where it was asked for. */
 export interface IndexMenu {
@@ -14,14 +17,38 @@ export interface IndexMenu {
   returnFocus: HTMLElement | null
 }
 
+interface IndexContextMenuProps {
+  menu: IndexMenu
+  /** `null` when pages cannot be renamed. */
+  onRename: ((page: IndexPage) => void) | null
+  onDelete: (target: IndexDeletion) => void
+  onClose: () => void
+}
+
 const EDGE = 8
+
+/** Arrow keys, Home and End move between the items of the menu. */
+function moveFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+  const current = items.indexOf(document.activeElement as HTMLButtonElement)
+  const next = {
+    ArrowDown: (current + 1) % items.length,
+    ArrowUp: (current - 1 + items.length) % items.length,
+    Home: 0,
+    End: items.length - 1,
+  }[event.key]
+  if (next === undefined) return
+  event.preventDefault()
+  items[next]?.focus()
+}
 
 /**
  * The menu of a right click (or a long press, or Shift+F10) on the index:
- * delete the page or the folder. It stays inside the window, takes the
- * focus and closes with Escape, a press elsewhere or the window moving.
+ * rename a page, delete the page or the folder. It stays inside the
+ * window, takes the focus and closes with Escape, a press elsewhere or the
+ * window moving.
  */
-export function IndexContextMenu({ menu, onDelete, onClose }: { menu: IndexMenu; onDelete: (target: IndexDeletion) => void; onClose: () => void }) {
+export function IndexContextMenu({ menu, onRename, onDelete, onClose }: IndexContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -56,6 +83,10 @@ export function IndexContextMenu({ menu, onDelete, onClose }: { menu: IndexMenu;
   }, [menu, onClose])
 
   const { target } = menu
+  const choose = (action: () => void) => {
+    onClose()
+    action()
+  }
   return (
     <div
       ref={ref}
@@ -63,16 +94,14 @@ export function IndexContextMenu({ menu, onDelete, onClose }: { menu: IndexMenu;
       role="menu"
       aria-label={target.title}
       style={{ left: menu.x, top: menu.y }}
+      onKeyDown={moveFocus}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className="ps-menu-danger"
-        onClick={() => {
-          onClose()
-          onDelete(target)
-        }}
-      >
+      {target.kind === 'page' && onRename ? (
+        <button type="button" role="menuitem" onClick={() => choose(() => onRename(target))}>
+          Cambiar nombre
+        </button>
+      ) : null}
+      <button type="button" role="menuitem" className="ps-menu-danger" onClick={() => choose(() => onDelete(target))}>
         {target.kind === 'page' ? 'Eliminar página' : 'Eliminar carpeta'}
       </button>
     </div>

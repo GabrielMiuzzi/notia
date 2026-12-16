@@ -5,22 +5,28 @@ import {
   deleteOwnerFolder,
   deleteOwnerPage,
   discardOwnerChanges,
+  METRICS_PATH,
   mergeOwnerChanges,
+  moveOwnerFolder,
   moveOwnerPage,
   PublicSpaceError,
   readOwnerSession,
   readPage,
   readSpace,
+  recordVisit,
+  renameOwnerPage,
   setOwnerPagePublished,
   signInOwner,
   signOutOwner,
+  type FolderMove,
   type OwnerEntryKind,
   type OwnerSession,
   type PageMove,
   type PublicPage,
   type PublicSpace,
 } from '../services/publicSpaceClient'
-import type { IndexDeletion } from './IndexContextMenu'
+import type { IndexDeletion, IndexPage } from './IndexContextMenu'
+import { MetricsPage } from './MetricsPage'
 import { ConfirmDialog, LoginDialog, NameDialog } from './OwnerDialogs'
 import { PageArticle } from './PageArticle'
 import { PageOutline } from './PageOutline'
@@ -71,6 +77,7 @@ type OwnerDialog =
   | { kind: 'login' }
   | { kind: 'create'; entry: OwnerEntryKind; folder: string; after?: string }
   | { kind: 'delete'; target: IndexDeletion }
+  | { kind: 'rename'; page: IndexPage }
   | { kind: 'discard'; page: PublicPage }
   | { kind: 'merge-conflict'; page: PublicPage; message: string }
 
@@ -93,6 +100,8 @@ export function PublicSpaceApp() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [session, setSession] = useState<OwnerSession>({ available: false, owner: false })
+  /** The server answered who this browser is (or could not). */
+  const [sessionKnown, setSessionKnown] = useState(false)
   const [dialog, setDialog] = useState<OwnerDialog | null>(null)
   const [editing, setEditing] = useState(true)
   const [editorReload, setEditorReload] = useState(0)
@@ -108,7 +117,10 @@ export function PublicSpaceApp() {
 
   useEffect(() => {
     const controller = new AbortController()
-    readOwnerSession(controller.signal).then(setSession).catch(() => undefined)
+    readOwnerSession(controller.signal)
+      .then(setSession)
+      .catch(() => undefined)
+      .finally(() => { if (!controller.signal.aborted) setSessionKnown(true) })
     return () => controller.abort()
   }, [])
 
@@ -126,7 +138,9 @@ export function PublicSpaceApp() {
   }, [spaceVersion])
 
   const home = space?.home ?? null
-  const pagePath = path === '/' ? home : path
+  /** The Owner's metrics have a page of their own, which no note has. */
+  const onMetrics = path === METRICS_PATH
+  const pagePath = onMetrics ? null : path === '/' ? home : path
 
   useEffect(() => {
     if (path === '/' && home) window.history.replaceState(null, '', home + window.location.hash)
@@ -182,8 +196,15 @@ export function PublicSpaceApp() {
   const pageError = loaded?.path === pagePath ? loaded.error : null
 
   useEffect(() => {
-    if (space) document.title = page ? `${page.title} · ${space.name}` : space.name
-  }, [page, space])
+    if (space) document.title = onMetrics ? `Métricas · ${space.name}` : page ? `${page.title} · ${space.name}` : space.name
+  }, [onMetrics, page, space])
+
+  // Each page a reader opens counts in the Owner's metrics. This computer
+  // (where the Owner signs in) does not send it; the server also leaves it out.
+  const readerPageUrl = sessionKnown && !session.available ? page?.url ?? null : null
+  useEffect(() => {
+    if (readerPageUrl) recordVisit(readerPageUrl)
+  }, [readerPageUrl])
 
   const navigate = useCallback((url: string) => {
     const [target, hash] = url.split('#')
@@ -352,6 +373,24 @@ export function PublicSpaceApp() {
       setNotice('Página eliminada: la anterior y la siguiente quedaron unidas.')
     }
   }
+  /** A new name for a page: Rust changes its title and file, so its address may change too. */
+  const renamePage = async (target: IndexPage, title: string) => {
+    await saveEditor()
+    const renamed = await renameOwnerPage(target.path, title)
+    setDialog(null)
+    setSpaceVersion((value) => value + 1)
+    if (openPath === target.path) {
+      if (renamed.url !== openUrl) {
+        window.history.replaceState(null, '', renamed.url + window.location.hash)
+        setPath(renamed.url)
+      }
+      // The editor opens the page again, with its new heading.
+      setEditorReload((value) => value + 1)
+    }
+    setPageVersion((value) => value + 1)
+    setNotice('Nombre cambiado: el índice, la dirección de la página y las páginas de antes y de después se actualizaron.')
+  }
+
   /** A page dragged in the index: Rust moves it and sets the reading order. */
   const movePage = useCallback(async (move: PageMove) => {
     try {
@@ -372,6 +411,20 @@ export function PublicSpaceApp() {
     }
   }, [openPath, openUrl, saveEditor])
 
+  /** A folder dragged in the index: Rust changes the reading order so it shows in its new place. */
+  const moveFolder = useCallback(async (move: FolderMove) => {
+    try {
+      await saveEditor()
+      await moveOwnerFolder(move)
+      setSpaceVersion((value) => value + 1)
+      // The open page may have other neighbours now.
+      setPageVersion((value) => value + 1)
+      setNotice('Carpeta movida: el orden de lectura se actualizó.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'No se pudo mover la carpeta.')
+    }
+  }, [saveEditor])
+
   const onEditorSaved = useCallback(() => {
     // Titles of the index and of the page follow the text.
     window.clearTimeout(indexTimerRef.current)
@@ -390,16 +443,18 @@ export function PublicSpaceApp() {
         if (root) void askCreate('group', root)
       },
       onMovePage: canChangeIndex ? (move) => void movePage(move) : null,
+      onMoveFolder: canChangeIndex ? (move) => void moveFolder(move) : null,
       onDelete: canChangeIndex ? (target) => setDialog({ kind: 'delete', target }) : null,
+      onRename: canChangeIndex ? (page) => setDialog({ kind: 'rename', page }) : null,
     }
-    : null), [askCreate, canChangeIndex, movePage, owner, space?.roots])
+    : null), [askCreate, canChangeIndex, moveFolder, movePage, owner, space?.roots])
 
   const currentUrl = page?.url ?? pagePath ?? ''
   const editable = owner && page?.path ? page : null
   const pending = editable ? (pendingOf && pendingOf.path === editable.path ? pendingOf.pending : Boolean(editable.pending)) : false
 
   return (
-    <div className="ps-root" data-theme={theme} data-owner={owner || undefined} data-chat-open={(owner && chatOpen) || undefined}>
+    <div className="ps-root" data-theme={theme} data-owner={owner || undefined} data-chat-open={(owner && chatOpen) || undefined} data-view={onMetrics ? 'metrics' : undefined}>
       <a className="ps-skip" href="#ps-content">Saltar al contenido</a>
       <header className="ps-header">
         <button type="button" className="ps-icon-button ps-menu-button" aria-label="Índice" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
@@ -438,6 +493,17 @@ export function PublicSpaceApp() {
         {owner ? (
           <div className="ps-account">
             <span className="ps-account-badge">Owner</span>
+            <button
+              type="button"
+              className="ps-button ps-metrics-toggle"
+              aria-label="Métricas de lectores"
+              aria-current={onMetrics ? 'page' : undefined}
+              title="Métricas de lectores"
+              onClick={() => void saveEditor().then(() => navigate(METRICS_PATH)).catch(() => undefined)}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5" /></svg>
+              <span className="ps-metrics-toggle-label">Métricas</span>
+            </button>
             <button type="button" className="ps-button" onClick={() => void signOut()}>Cerrar sesión</button>
           </div>
         ) : session.available ? (
@@ -478,6 +544,9 @@ export function PublicSpaceApp() {
                 <button type="button" className={`ps-button${editable.draft ? ' ps-button--primary' : ''}`} onClick={() => void togglePublished(editable)}>
                   {editable.draft ? 'Publicar' : 'Despublicar'}
                 </button>
+                <button type="button" className="ps-button" onClick={() => setDialog({ kind: 'rename', page: { kind: 'page', path: editable.path as string, title: editable.title } })}>
+                  Cambiar nombre
+                </button>
                 <button type="button" className="ps-button ps-button--danger" onClick={() => setDialog({ kind: 'delete', target: { kind: 'page', path: editable.path as string, title: editable.title } })}>
                   Eliminar
                 </button>
@@ -495,7 +564,19 @@ export function PublicSpaceApp() {
               </div>
             </div>
           ) : null}
-          {spaceError ? (
+          {onMetrics ? (
+            owner ? (
+              <MetricsPage />
+            ) : sessionKnown ? (
+              <div className="ps-state">
+                <h1>Métricas de lectores</h1>
+                <p>Solo el Owner ve las métricas, con la sesión iniciada desde la computadora que corre Notia.</p>
+                {home ? <a href={home} onClick={(event) => { event.preventDefault(); navigate(home) }}>Ir al inicio</a> : null}
+              </div>
+            ) : (
+              <div className="ps-loading" role="status" aria-label="Cargando"><span /><span /><span /></div>
+            )
+          ) : spaceError ? (
             <div className="ps-state" role="alert"><h1>Sitio no disponible</h1><p>{spaceError}</p></div>
           ) : space && !home ? (
             <div className="ps-state">
@@ -579,6 +660,18 @@ export function PublicSpaceApp() {
           confirmLabel="Descartar"
           busyLabel="Descartando…"
           onConfirm={() => discard(dialog.page)}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === 'rename' ? (
+        <NameDialog
+          title="Cambiar nombre"
+          label="Nombre de la página"
+          confirmLabel="Cambiar nombre"
+          busyLabel="Cambiando…"
+          hint="Cambia el título de la página y el nombre de su archivo, así que también su dirección. Se aplica ya, sin esperar a Merge."
+          initialName={dialog.page.title}
+          onSubmit={(name) => renamePage(dialog.page, name)}
           onClose={() => setDialog(null)}
         />
       ) : null}

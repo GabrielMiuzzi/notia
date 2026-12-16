@@ -4,7 +4,9 @@
 //! reads and writes the files; the rules are here.
 
 use super::{in_items, publishable_path, ItemKind, SpaceItem, PUBLIC_CONTEXT_TAG, PUBLISHED_PROPERTY};
+use crate::markdown_editing::with_property;
 use crate::page_links::{extract_link_path, frontmatter_value, resolve_link_path};
+use crate::prompt::strip_frontmatter;
 
 /// Title of the first page of a new group or folder.
 pub const FIRST_PAGE_TITLE: &str = "Nueva página";
@@ -36,6 +38,32 @@ pub fn new_page_source(title: &str, created_at_ms: u64) -> String {
         "---\ncreatedAt: {created_at_ms}\nnextPage: N/A\npreviousPage: N/A\ncontexto: \"{PUBLIC_CONTEXT_TAG}\"\n{PUBLISHED_PROPERTY}: false\n---\n# {}\n",
         heading_text(title)
     )
+}
+
+/// `source` with `title` as the title the site reads (`document_title`):
+/// its `title` property when it has one, or else its first `# ` heading.
+/// A page with neither takes its title from its file name, so it stays
+/// as it is.
+pub fn with_title(source: &str, title: &str) -> String {
+    let heading = heading_text(title);
+    if heading.is_empty() {
+        return source.to_string();
+    }
+    if frontmatter_value(source, "title").is_some_and(|current| !current.trim().is_empty()) {
+        return with_property(source, "title", &heading).unwrap_or_else(|| source.to_string());
+    }
+    let body = strip_frontmatter(source);
+    let mut offset = source.len() - body.len();
+    for line in body.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        let indent = &content[..content.len() - content.trim_start().len()];
+        if content.trim_start().strip_prefix("# ").is_some_and(|text| !text.trim().is_empty()) {
+            let ending = &line[content.len()..];
+            return format!("{}{indent}# {heading}{ending}{}", &source[..offset], &source[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    source.to_string()
 }
 
 /// The `nextPage` / `previousPage` value that points to `path`.
@@ -116,6 +144,8 @@ pub enum DropTarget {
     AfterPage(String),
     /// Right before the pages of this folder, in the folder that holds it.
     BeforeFolder(String),
+    /// Right after the pages of this folder, in the folder that holds it.
+    AfterFolder(String),
     /// At the end of this folder.
     Inside(String),
 }
@@ -150,6 +180,11 @@ pub fn plan_move(order: &[String], page: &str, target: &DropTarget) -> Result<Pl
                 None => return Err("Esa carpeta no tiene páginas."),
             }
         }
+        DropTarget::AfterFolder(folder) => match rest.iter().rposition(|path| is_inside(path, folder)) {
+            Some(last) => (parent_folder(folder).to_string(), last + 1),
+            None if is_inside(page, folder) => return Ok(unchanged()),
+            None => return Err("Esa carpeta no tiene páginas."),
+        },
         DropTarget::Inside(folder) => match rest.iter().rposition(|path| is_inside(path, folder)) {
             Some(last) => (folder.clone(), last + 1),
             None if is_inside(page, folder) => return Ok(unchanged()),
@@ -158,6 +193,48 @@ pub fn plan_move(order: &[String], page: &str, target: &DropTarget) -> Result<Pl
     };
     rest.insert(at, order[from].clone());
     Ok(PlannedMove { folder, order: rest })
+}
+
+const NOT_A_SIBLING: &str = "Una carpeta se ordena entre las páginas y carpetas de su mismo nivel.";
+
+/// The reading order of the space with `folder` in a new place among its
+/// siblings: its pages, all together and in their order, right before or
+/// after `target`, a page or a folder of the folder that holds it. The
+/// index shows a folder where its first page is in the reading order, so
+/// this is its place; on disk it stays where it is. A group of the index
+/// (`group`: a folder right inside one the space publishes) goes only next
+/// to another group, since the index always shows the loose pages first.
+/// Dropping it on itself leaves everything as it is.
+pub fn plan_folder_move(order: &[String], folder: &str, target: &DropTarget, group: bool) -> Result<Vec<String>, &'static str> {
+    if !order.iter().any(|path| is_inside(path, folder)) {
+        return Err("Esa carpeta no tiene páginas.");
+    }
+    let parent = parent_folder(folder);
+    let mut rest: Vec<String> = order.iter().filter(|path| !is_inside(path, folder)).cloned().collect();
+    let at = match target {
+        DropTarget::BeforeFolder(other) | DropTarget::AfterFolder(other) if other.eq_ignore_ascii_case(folder) => return Ok(order.to_vec()),
+        DropTarget::BeforeFolder(other) | DropTarget::AfterFolder(other) => {
+            if !parent_folder(other).eq_ignore_ascii_case(parent) {
+                return Err(NOT_A_SIBLING);
+            }
+            let first = rest.iter().position(|path| is_inside(path, other)).ok_or("Esa carpeta no tiene páginas.")?;
+            match target {
+                DropTarget::AfterFolder(_) => rest.iter().rposition(|path| is_inside(path, other)).map_or(first, |last| last + 1),
+                _ => first,
+            }
+        }
+        DropTarget::BeforePage(page) | DropTarget::AfterPage(page) => {
+            if group || !parent_folder(page).eq_ignore_ascii_case(parent) {
+                return Err(NOT_A_SIBLING);
+            }
+            let at = rest.iter().position(|path| path.eq_ignore_ascii_case(page)).ok_or("Esa página no está en el índice.")?;
+            if matches!(target, DropTarget::AfterPage(_)) { at + 1 } else { at }
+        }
+        DropTarget::Inside(_) => return Err(NOT_A_SIBLING),
+    };
+    let block = order.iter().filter(|path| is_inside(path, folder)).cloned();
+    rest.splice(at..at, block);
+    Ok(rest)
 }
 
 /// The `previousPage` and `nextPage` each page of `order` needs for the
@@ -229,6 +306,21 @@ mod tests {
         assert_eq!(page_after_removal(&order, |page| page == "A.md"), Some("G/B.md"));
         assert_eq!(page_after_removal(&order, |_| true), None);
         assert_eq!(page_after_removal(&order, |page| page == "X.md"), None);
+    }
+
+    #[test]
+    fn a_new_title_goes_where_the_site_reads_it() {
+        let titled = "---\ntitle: Vieja\nnextPage: N/A\n---\n# Encabezado\n";
+        assert_eq!(with_title(titled, "  Nueva   guía "), "---\ntitle: Nueva guía\nnextPage: N/A\n---\n# Encabezado\n");
+        let headed = "---\ncontexto: \"#Publico\"\n---\nIntro\r\n\r\n# Vieja\r\nTexto\r\n# Otra\r\n";
+        assert_eq!(with_title(headed, "Nueva"), "---\ncontexto: \"#Publico\"\n---\nIntro\r\n\r\n# Nueva\r\nTexto\r\n# Otra\r\n");
+        assert_eq!(with_title("# Vieja", "Nueva"), "# Nueva");
+        let untitled = "---\nnextPage: N/A\n---\nSolo texto\n## Subtítulo\n";
+        assert_eq!(with_title(untitled, "Nueva"), untitled);
+        assert_eq!(with_title(headed, "   "), headed);
+        for source in [titled, headed, "# Vieja"] {
+            assert_eq!(crate::gitbook_blocks::document_title(&with_title(source, "Nueva"), "x/archivo.md"), "Nueva");
+        }
     }
 
     #[test]
@@ -309,6 +401,39 @@ mod tests {
         assert_eq!(after.order, ["Curso/uno.md", "Curso/tema/b.md", "Curso/dos.md", "Curso/tema/tema.md", "Curso/tema/a.md", "Curso/tres.md"]);
         let up = plan_move(&order, "curso/dos.md", &DropTarget::BeforePage("Curso/uno.md".into())).expect("up");
         assert_eq!(up.order[..2], ["Curso/dos.md", "Curso/uno.md"]);
+    }
+
+    #[test]
+    fn a_folder_moves_with_its_pages_among_its_siblings() {
+        let order: Vec<String> = ["C/intro.md", "C/a/uno.md", "C/a/dos.md", "C/b/tres.md", "C/fin.md", "C/b/x/cuatro.md"]
+            .iter()
+            .map(|page| page.to_string())
+            .collect();
+        let moved = |folder: &str, target: DropTarget| plan_folder_move(&order, folder, &target, false);
+        // Its pages move together, in their order.
+        assert_eq!(moved("C/a", DropTarget::AfterFolder("C/b".into())).unwrap(), ["C/intro.md", "C/b/tres.md", "C/fin.md", "C/b/x/cuatro.md", "C/a/uno.md", "C/a/dos.md"]);
+        assert_eq!(moved("C/b", DropTarget::BeforeFolder("c/A".into())).unwrap(), ["C/intro.md", "C/b/tres.md", "C/b/x/cuatro.md", "C/a/uno.md", "C/a/dos.md", "C/fin.md"]);
+        assert_eq!(moved("C/a", DropTarget::AfterPage("C/fin.md".into())).unwrap(), ["C/intro.md", "C/b/tres.md", "C/fin.md", "C/a/uno.md", "C/a/dos.md", "C/b/x/cuatro.md"]);
+        assert_eq!(moved("C/b", DropTarget::BeforePage("C/intro.md".into())).unwrap()[..3], ["C/b/tres.md", "C/b/x/cuatro.md", "C/intro.md"]);
+        assert_eq!(moved("C/a", DropTarget::BeforeFolder("C/a".into())).unwrap(), order);
+        // Only among the pages and folders of its own folder.
+        assert!(moved("C/a", DropTarget::BeforeFolder("C/b/x".into())).is_err());
+        assert!(moved("C/b/x", DropTarget::BeforePage("C/intro.md".into())).is_err());
+        assert!(moved("C/a", DropTarget::Inside("C/b".into())).is_err());
+        assert!(moved("C/vacia", DropTarget::BeforeFolder("C/a".into())).is_err());
+        // A group of the index goes only next to another group.
+        assert!(plan_folder_move(&order, "C/a", &DropTarget::BeforePage("C/intro.md".into()), true).is_err());
+        assert!(plan_folder_move(&order, "C/a", &DropTarget::AfterFolder("C/b".into()), true).is_ok());
+    }
+
+    #[test]
+    fn a_page_dropped_after_a_folder_goes_after_its_pages() {
+        let order: Vec<String> = ["C/intro.md", "C/a/uno.md", "C/a/dos.md", "C/fin.md"].iter().map(|page| page.to_string()).collect();
+        let plan = plan_move(&order, "C/fin.md", &DropTarget::AfterFolder("C/a".into())).unwrap();
+        assert_eq!(plan.folder, "C");
+        assert_eq!(plan.order, ["C/intro.md", "C/a/uno.md", "C/a/dos.md", "C/fin.md"]);
+        let plan = plan_move(&order, "C/intro.md", &DropTarget::AfterFolder("C/a".into())).unwrap();
+        assert_eq!(plan.order, ["C/a/uno.md", "C/a/dos.md", "C/intro.md", "C/fin.md"]);
     }
 
     #[test]

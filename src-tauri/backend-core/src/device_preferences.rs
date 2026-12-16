@@ -120,6 +120,7 @@ pub fn normalize_device_preferences(value: &Value) -> Value {
         "background": normalize_background(&section("background")),
         "meetingSecondPass": normalize_meeting_second_pass(&section("meetingSecondPass")),
         "webSearch": normalize_web_search(&section("webSearch")),
+        "locationSharing": normalize_location_sharing(&section("locationSharing")),
     })
 }
 
@@ -193,6 +194,12 @@ fn normalize_meeting_second_pass(value: &Value) -> Value {
 fn normalize_background(value: &Value) -> Value {
     let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
     json!({ "keepRunning": flag("keepRunning"), "separateProcess": flag("separateProcess") })
+}
+
+/// «Compartir la ubicación de este dispositivo» (Android copies): the phone
+/// sends its position to its host. Off unless the person turns it on.
+fn normalize_location_sharing(value: &Value) -> Value {
+    json!({ "enabled": value.get("enabled").and_then(Value::as_bool) == Some(true) })
 }
 
 #[cfg(test)]

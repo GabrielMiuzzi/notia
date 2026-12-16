@@ -66,6 +66,20 @@ describe('enhanceArticle', () => {
     expect(root.querySelector('p')?.textContent).toBe('Texto')
   })
 
+  it('runs the controls of an animated SVG, as in the editor', async () => {
+    const clock = { pauseAnimations: vi.fn(), unpauseAnimations: vi.fn(), getCurrentTime: () => 0, setCurrentTime: vi.fn() }
+    Object.assign(window.SVGSVGElement.prototype, clock)
+    const source = btoa('<svg xmlns="http://www.w3.org/2000/svg"><animate dur="1s"/></svg>')
+    root.innerHTML = `<figure class="ps-svg" data-svg-block data-animated="true" data-duration="1000" data-loops="false" data-svg-state="playing"><img src="data:image/svg+xml;base64,${source}" alt="Animación SVG" data-fluid="true"><div class="ps-svg-controls"><button type="button" class="ps-svg-control" data-svg-action="toggle" aria-label="Pausar">Pausar</button></div></figure>`
+    await enhanceArticle(root, true)
+    const block = root.querySelector('[data-svg-block]') as HTMLElement
+    expect(block.dataset.svgLive).toBe('on')
+    ;(root.querySelector('[data-svg-action="toggle"]') as HTMLButtonElement).click()
+    expect(clock.pauseAnimations).toHaveBeenCalled()
+    expect(block.dataset.svgState).toBe('paused')
+    for (const name of Object.keys(clock)) delete (window.SVGSVGElement.prototype as unknown as Record<string, unknown>)[name]
+  })
+
   it('keeps the code of a diagram Mermaid cannot draw, with the reason over it', async () => {
     mocks.mermaid.render.mockRejectedValueOnce(new Error('Parse error'))
     root.innerHTML = '<pre class="ps-mermaid">malformado</pre>'

@@ -2,7 +2,7 @@
 //! index, the search and the JSON each route of the site answers. The app
 //! only reads the notes from the library and answers HTTP.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -91,29 +91,60 @@ fn next_page(source: &str, path: &str) -> Option<String> {
     resolve_link_path(&reference, path)
 }
 
-fn nav_entries(entries: &[NavEntry], audience: Audience) -> Vec<Value> {
-    entries
+/// What waits for the Owner in an entry of the index, its own or in a page
+/// inside it: a page not published yet, or changes of a published page
+/// waiting for Merge. The index shows them as tags, also on the folders.
+#[derive(Debug, Clone, Copy, Default)]
+struct Waiting {
+    unpublished: bool,
+    merge: bool,
+}
+
+impl Waiting {
+    fn with(self, other: Waiting) -> Waiting {
+        Waiting { unpublished: self.unpublished || other.unpublished, merge: self.merge || other.merge }
+    }
+
+    fn mark(self, value: &mut Value) {
+        value["unpublished"] = json!(self.unpublished);
+        value["merge"] = json!(self.merge);
+    }
+}
+
+/// The entries of the index and what waits in them. `pending` holds the
+/// pages with a pending version (lower case); only the Owner's index says it.
+fn nav_entries(entries: &[NavEntry], audience: Audience, pending: &HashSet<String>) -> (Vec<Value>, Waiting) {
+    let mut all = Waiting::default();
+    let values = entries
         .iter()
         .map(|entry| {
-            let mut value = json!({ "url": entry.path.as_deref().map(links::page_url), "title": entry.title, "children": nav_entries(&entry.children, audience) });
+            let (children, inside) = nav_entries(&entry.children, audience, pending);
+            let mut value = json!({ "url": entry.path.as_deref().map(links::page_url), "title": entry.title, "children": children });
             if audience == Audience::Owner {
                 value["draft"] = json!(entry.draft);
                 value["folder"] = json!(entry.folder);
                 value["path"] = json!(entry.path);
+                let own = Waiting { unpublished: entry.draft, merge: entry.path.as_ref().is_some_and(|path| pending.contains(&path.to_lowercase())) };
+                let waiting = own.with(inside);
+                waiting.mark(&mut value);
+                all = all.with(waiting);
             }
             value
         })
-        .collect()
+        .collect();
+    (values, all)
 }
 
-fn nav_groups(groups: &[NavGroup], audience: Audience) -> Value {
+fn nav_groups(groups: &[NavGroup], audience: Audience, pending: &HashSet<String>) -> Value {
     Value::Array(
         groups
             .iter()
             .map(|group| {
-                let mut value = json!({ "title": group.title, "entries": nav_entries(&group.entries, audience) });
+                let (entries, waiting) = nav_entries(&group.entries, audience, pending);
+                let mut value = json!({ "title": group.title, "entries": entries });
                 if audience == Audience::Owner {
                     value["folder"] = json!(group.folder);
+                    waiting.mark(&mut value);
                 }
                 value
             })
@@ -203,9 +234,17 @@ impl Site {
     /// `/api/space`: the name, the index and the first page; for the Owner,
     /// also the space's folders.
     pub fn space_view(&self) -> Value {
+        self.space_view_with(&HashSet::new())
+    }
+
+    /// `/api/space` for the Owner, whose pages in `pending` (lower case
+    /// paths) have changes waiting for Merge: the index tags them, and the
+    /// folders that hold them or an unpublished page. A reader's index
+    /// says neither.
+    pub fn space_view_with(&self, pending: &HashSet<String>) -> Value {
         let mut view = json!({
             "name": self.name,
-            "groups": nav_groups(&self.index.groups, self.audience),
+            "groups": nav_groups(&self.index.groups, self.audience, pending),
             "home": self.index.order.first().map(|path| links::page_url(path)),
             "pageCount": self.page_count(),
         });
@@ -362,6 +401,7 @@ mod tests {
         assert!(entries.iter().any(|entry| entry["url"] == "/Curso/borrador" && entry["draft"] == true));
         assert_eq!(owner.page_count(), 4);
         assert_eq!(reader.page_count(), 3);
+        assert!(reader.space_view()["groups"][0]["entries"][0].get("merge").is_none());
 
         // The Owner reads a page's pending version; a reader never does.
         let pending = "---\ncontexto: \"#Publico\"\n---\n# Uno\n\nTexto sin publicar.\n";
@@ -374,6 +414,35 @@ mod tests {
         assert!(theirs.get("pending").is_none());
         assert_eq!(owner.page_path("/Curso/borrador").as_deref(), Some("Curso/borrador.md"));
         assert!(reader.page_path("/Curso/borrador").is_none());
+    }
+
+    #[test]
+    fn the_owner_index_tags_what_waits_and_the_folders_that_hold_it() {
+        let pages = vec![
+            note("Curso/uno.md", "createdAt: 1\nnextPage: \"[[Curso/guias/a.md]]\"\n---\n# Uno\n"),
+            note("Curso/guias/a.md", "createdAt: 2\nnextPage: \"[[Curso/guias/sub/b.md]]\"\n---\n# A\n"),
+            note("Curso/guias/sub/b.md", "createdAt: 3\npublicado: false\nnextPage: \"[[Curso/temas/c.md]]\"\n---\n# B\n"),
+            note("Curso/temas/c.md", "createdAt: 4\n---\n# C\n"),
+        ];
+        let items = [SpaceItem { path: "Curso".into(), kind: ItemKind::Folder }];
+        let owner = Site::build_for("Curso", &items, pages, vec![], Audience::Owner);
+        let pending: HashSet<String> = ["curso/guias/a.md".to_string(), "curso/temas/c.md".to_string()].into();
+        let view = owner.space_view_with(&pending);
+        let tags = |value: &Value| (value["unpublished"].as_bool().expect("unpublished"), value["merge"].as_bool().expect("merge"));
+        let groups = view["groups"].as_array().expect("groups");
+        // The loose page waits for nothing.
+        assert_eq!(tags(&groups[0]), (false, false));
+        assert_eq!(tags(&groups[0]["entries"][0]), (false, false));
+        // «guias»: a page to merge and, inside «sub», one to publish.
+        let guides = &groups[1];
+        assert_eq!(guides["folder"], "Curso/guias");
+        assert_eq!(tags(guides), (true, true));
+        let entries = guides["entries"].as_array().expect("entries");
+        let entry = |title: &str| entries.iter().find(|entry| entry["title"] == title).expect(title);
+        assert_eq!(tags(entry("A")), (false, true));
+        assert_eq!(tags(entry("Sub")), (true, false));
+        assert_eq!(tags(&entry("Sub")["children"][0]), (true, false));
+        assert_eq!(tags(&groups[2]), (false, true));
     }
 
     #[test]

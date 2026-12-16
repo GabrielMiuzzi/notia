@@ -12,7 +12,7 @@ use crate::backend::markdown_editing::with_property;
 use crate::backend::page_links::{extract_link_path, resolve_link_path};
 use crate::backend::public_spaces::editing::{
     chain_links, changed_links, entry_name, is_creatable_folder, is_deletable_folder, is_editable_page, is_inside, is_space_folder, linked_page,
-    new_page_source, page_after_removal, page_link, parent_folder, pending_revision, plan_move, DropTarget, FIRST_PAGE_TITLE,
+    new_page_source, page_after_removal, page_link, parent_folder, pending_revision, plan_folder_move, plan_move, with_title, DropTarget, FIRST_PAGE_TITLE,
 };
 use crate::backend::public_spaces::render::links::page_url;
 use crate::backend::public_spaces::{is_unpublished, PublicSpace, PUBLISHED_PROPERTY};
@@ -499,6 +499,7 @@ impl MovePayload {
             ("before", Some(page), None) => Ok(DropTarget::BeforePage(page)),
             ("after", Some(page), None) => Ok(DropTarget::AfterPage(page)),
             ("before", None, Some(folder)) => Ok(DropTarget::BeforeFolder(folder)),
+            ("after", None, Some(folder)) => Ok(DropTarget::AfterFolder(folder)),
             ("inside", None, Some(folder)) => Ok(DropTarget::Inside(folder)),
             _ => Err(BackendError::invalid_input("No se entiende adónde va la página.")),
         }
@@ -512,7 +513,7 @@ impl MovePayload {
 pub(super) fn move_page(app: &AppHandle, space: &PublicSpace, payload: MovePayload) -> Result<Value, BackendError> {
     read_page(app, space, &payload.path)?;
     let target = payload.target()?;
-    if let DropTarget::BeforeFolder(folder) | DropTarget::Inside(folder) = &target {
+    if let DropTarget::BeforeFolder(folder) | DropTarget::AfterFolder(folder) | DropTarget::Inside(folder) = &target {
         if !is_creatable_folder(&space.items, folder) {
             return Err(forbidden("Esa carpeta no está en este espacio."));
         }
@@ -526,6 +527,130 @@ pub(super) fn move_page(app: &AppHandle, space: &PublicSpace, payload: MovePaylo
     let path = if parent_folder(&current).eq_ignore_ascii_case(&plan.folder) { current.clone() } else { relocate(app, space, &current, &plan.folder)? };
     let order: Vec<String> = plan.order.into_iter().map(|page| if page == current { path.clone() } else { page }).collect();
     relink(app, space, &order, &[])?;
+    refresh(app, space);
+    Ok(json!({ "path": path, "url": page_url(&path) }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FolderMovePayload {
+    /// The folder the Owner dragged.
+    folder: String,
+    /// `before` or `after` a `page` or a `target` folder.
+    placement: String,
+    #[serde(default)]
+    page: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+}
+
+impl FolderMovePayload {
+    fn drop_target(&self) -> Result<DropTarget, BackendError> {
+        let target = self.target.as_deref().map(|folder| folder.trim().trim_matches('/').to_string());
+        match (self.placement.as_str(), self.page.clone(), target) {
+            ("before", Some(page), None) => Ok(DropTarget::BeforePage(page)),
+            ("after", Some(page), None) => Ok(DropTarget::AfterPage(page)),
+            ("before", None, Some(folder)) => Ok(DropTarget::BeforeFolder(folder)),
+            ("after", None, Some(folder)) => Ok(DropTarget::AfterFolder(folder)),
+            _ => Err(BackendError::invalid_input("No se entiende adónde va la carpeta.")),
+        }
+    }
+}
+
+/// `POST /api/owner/move-folder`: the Owner dragged a folder or a group of
+/// the index among its siblings. Its pages keep their folder on disk; the
+/// reading order changes so the index shows the folder in its new place.
+pub(super) fn move_folder(app: &AppHandle, space: &PublicSpace, payload: FolderMovePayload) -> Result<Value, BackendError> {
+    let folder = payload.folder.trim().trim_matches('/').to_string();
+    // The space's own folders are not in the index: their subfolders are its groups.
+    if !is_deletable_folder(&space.items, &folder) {
+        return Err(forbidden("Esa carpeta no está en este espacio."));
+    }
+    let target = payload.drop_target()?;
+    if let DropTarget::BeforeFolder(other) | DropTarget::AfterFolder(other) = &target {
+        if !is_deletable_folder(&space.items, other) {
+            return Err(forbidden("Esa carpeta no está en este espacio."));
+        }
+    }
+    let group = is_space_folder(&space.items, parent_folder(&folder));
+    let order = plan_folder_move(&current_order(app, space)?, &folder, &target, group).map_err(BackendError::invalid_input)?;
+    relink(app, space, &order, &[])?;
+    refresh(app, space);
+    Ok(json!({ "ok": true }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RenamePayload {
+    path: String,
+    title: String,
+}
+
+/// Renames the note at `path` to `file_name` in its folder; returns its new
+/// path. Its pending version goes with it, as when it moves.
+fn rename_file(app: &AppHandle, space: &PublicSpace, path: &str, file_name: &str) -> Result<String, BackendError> {
+    let folder = parent_folder(path);
+    let destination = if folder.is_empty() { file_name.to_string() } else { format!("{folder}/{file_name}") };
+    if !is_editable_page(&space.items, &destination) {
+        return Err(forbidden("El espacio publica esta página por su nombre: cambiale el nombre desde Notia y desde Configuraciones → Publicar."));
+    }
+    if exists(app, &space.library_id, &destination)? {
+        return Err(BackendError::new(BackendErrorCode::Conflict, "Ya hay una página con ese nombre en esa carpeta.", false));
+    }
+    let before = note_state(app, space, path).map(|(_, revision)| revision);
+    let result = crate::library_session::mutate_entry_at(app, &space.library_id, "rename", path, Some(file_name), None, None, None);
+    if !result.ok {
+        return Err(BackendError::new(BackendErrorCode::Storage, result.error.unwrap_or_else(|| "No se pudo cambiar el nombre de la página.".to_string()), true));
+    }
+    if let Some(mut page) = pending::read(app, &space.library_id, path) {
+        // Renaming is not an edit made in Notia: Merge does not ask for it.
+        let after = note_state(app, space, &destination).map(|(_, revision)| revision);
+        if let (Some(before), Some(after)) = (before, after) {
+            if page.base_revision == before {
+                page.base_revision = after;
+            }
+        }
+        page.path = destination.clone();
+        pending::write(app, &page)?;
+        pending::remove(app, &space.library_id, path)?;
+    }
+    Ok(destination)
+}
+
+/// Writes `title` into the note at `path` and into its pending version, if
+/// it has one, so a Merge does not bring the old title back.
+fn retitle(app: &AppHandle, space: &PublicSpace, path: &str, title: &str) -> Result<(), BackendError> {
+    let (note, revision) = read_page(app, space, path)?;
+    let changed = with_title(&note, title);
+    let written = if changed == note { revision.clone() } else { write_page(app, space, path, changed, Some(revision.clone()), false)? };
+    if let Some(mut page) = pending::read(app, &space.library_id, path) {
+        page.content = with_title(&page.content, title);
+        if page.base_revision == revision {
+            page.base_revision = written;
+        }
+        pending::write(app, &page)?;
+    }
+    Ok(())
+}
+
+/// `POST /api/owner/rename`: the page takes a new name, as a new page gets
+/// one: its title (its `title` property or its first heading) and its file
+/// name, so its address changes too. It applies now, like a move, without
+/// waiting for Merge. The pages around it point to its new path. A name
+/// that differs only in capitals keeps the file, as Windows and Android
+/// would see the same one.
+pub(super) fn rename(app: &AppHandle, space: &PublicSpace, payload: RenamePayload) -> Result<Value, BackendError> {
+    read_page(app, space, &payload.path)?;
+    let name = entry_name(&payload.title).ok_or_else(|| BackendError::invalid_input("Escribí un nombre válido."))?;
+    let file_name = format!("{name}.md");
+    let current_name = payload.path.rsplit('/').next().unwrap_or(&payload.path);
+    let order = current_order(app, space)?;
+    let path = if current_name.eq_ignore_ascii_case(&file_name) { payload.path.clone() } else { rename_file(app, space, &payload.path, &file_name)? };
+    retitle(app, space, &path, &payload.title)?;
+    if path != payload.path {
+        let order: Vec<String> = order.into_iter().map(|page| if page.eq_ignore_ascii_case(&payload.path) { path.clone() } else { page }).collect();
+        relink(app, space, &order, &[])?;
+    }
     refresh(app, space);
     Ok(json!({ "path": path, "url": page_url(&path) }))
 }
@@ -723,7 +848,8 @@ fn saves_pending(app: &AppHandle, space: &PublicSpace, path: &str) -> Result<boo
 }
 
 /// Commands the editor of the site calls (`/api/owner/invoke`): the GitBook
-/// blocks of the page and its page links. Any other is refused.
+/// blocks of the page, its page links and the images of its SVG blocks.
+/// Any other is refused.
 pub(super) fn invoke(app: &AppHandle, space: &PublicSpace, command: &str, args: &Value) -> Result<Value, BackendError> {
     let payload = args.get("payload").cloned().unwrap_or(Value::Null);
     let page = |key: &str| -> Result<String, BackendError> {
@@ -732,6 +858,12 @@ pub(super) fn invoke(app: &AppHandle, space: &PublicSpace, command: &str, args: 
         Ok(path)
     };
     match command {
+        // The image of an SVG block of the page: no file, no page checked.
+        "markdown_svg_prepare" => {
+            let payload = serde_json::from_value(payload.clone()).map_err(|_| BackendError::invalid_input("El bloque SVG pedido no es válido."))?;
+            serde_json::to_value(crate::markdown_svg::markdown_svg_prepare(payload)?)
+                .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo preparar el SVG.", true))
+        }
         "markdown_blocks_resolve" => {
             let path = page("path")?;
             let resolved = crate::gitbook_blocks::resolve_logical(app, &space.library_id, &path, &payload)?;
@@ -1046,6 +1178,89 @@ pub(super) mod tests {
 
     fn owner_order(app: &AppHandle) -> Vec<String> {
         super::super::snapshot(app, "wiki").expect("snapshot").site_for(true).order().to_vec()
+    }
+
+    #[test]
+    fn the_owner_index_tags_the_pages_waiting_for_merge() {
+        let (app, space, folder) = setup();
+        let entry = |title: &str| {
+            let view = super::super::snapshot(&app, "wiki").expect("snapshot").site_for(true).space_view_with(&super::super::pending::paths(&app, "gaia"));
+            view["groups"][0]["entries"].as_array().expect("entries").iter().find(|entry| entry["title"] == title).cloned().expect(title)
+        };
+        assert_eq!(entry("Dos")["merge"], false);
+        // A change to a published page waits for Merge, and the index says so.
+        let (content, revision) = opened(&app, &space, "Wiki/dos.md");
+        save(&app, &space, SavePayload { path: "Wiki/dos.md".into(), content: content.replace("# Dos", "# Dos\n\nTexto nuevo"), expected_revision: revision }).expect("pending");
+        assert_eq!(entry("Dos")["merge"], true);
+        assert_eq!(entry("Uno")["merge"], false);
+        // Another library's pending pages are not this one's.
+        assert!(super::super::pending::paths(&app, "otra").is_empty());
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    #[test]
+    fn a_dragged_folder_takes_its_place_among_its_siblings() {
+        let (app, space, folder) = setup();
+        for title in ["Guías", "Temas"] {
+            create(&app, &space, CreatePayload { kind: "group".into(), folder: "Wiki".into(), title: title.into(), after: None }).expect("group");
+        }
+        let order = owner_order(&app);
+        let first_of = |order: &[String], group: &str| order.iter().position(|path| is_inside(path, group)).expect("group page");
+        assert!(first_of(&order, "Wiki/Guías") < first_of(&order, "Wiki/Temas"));
+        let moved = |payload: Value| move_folder(&app, &space, serde_json::from_value(payload).expect("payload"));
+
+        moved(json!({ "folder": "Wiki/Temas", "placement": "before", "target": "Wiki/Guías" })).expect("moved");
+        let order = owner_order(&app);
+        assert!(first_of(&order, "Wiki/Temas") < first_of(&order, "Wiki/Guías"));
+        // The folder stays on disk; the pages keep their names.
+        assert!(folder.join("Wiki/Temas/Nueva página.md").exists());
+        // The loose pages stay first: a group goes only next to another group.
+        assert_eq!(moved(json!({ "folder": "Wiki/Temas", "placement": "before", "page": "Wiki/uno.md" })).unwrap_err().code, BackendErrorCode::InvalidInput);
+        // Only folders inside the space.
+        assert_eq!(moved(json!({ "folder": "Wiki", "placement": "after", "target": "Wiki/Guías" })).unwrap_err().code, BackendErrorCode::Forbidden);
+        assert_eq!(moved(json!({ "folder": "Privado", "placement": "after", "target": "Wiki/Guías" })).unwrap_err().code, BackendErrorCode::Forbidden);
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    fn renamed(app: &AppHandle, space: &PublicSpace, path: &str, title: &str) -> Result<String, BackendError> {
+        rename(app, space, RenamePayload { path: path.into(), title: title.into() }).map(|renamed| renamed["path"].as_str().expect("path").to_string())
+    }
+
+    #[test]
+    fn a_renamed_page_changes_title_and_file_and_keeps_its_place() {
+        let (app, space, folder) = setup();
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).expect("note");
+
+        // A published page with pending changes: both take the title, the
+        // file follows the name and the page before it points to it.
+        let (content, revision) = opened(&app, &space, "Wiki/dos.md");
+        save(&app, &space, SavePayload { path: "Wiki/dos.md".into(), content: content.replace("# Dos", "# Dos\n\nTexto nuevo"), expected_revision: revision }).expect("pending");
+        let dos = renamed(&app, &space, "Wiki/dos.md", "  Segunda   parte ").expect("renamed");
+        assert_eq!(dos, "Wiki/Segunda parte.md");
+        assert!(!folder.join("Wiki/dos.md").exists());
+        assert!(read("Wiki/Segunda parte.md").contains("# Segunda parte\n") && !read("Wiki/Segunda parte.md").contains("Texto nuevo"));
+        assert!(read("Wiki/uno.md").contains("nextPage: \"[[Wiki/Segunda parte.md]]\""));
+        assert_eq!(owner_order(&app), ["Wiki/uno.md", "Wiki/Segunda parte.md"]);
+        assert_eq!(reader_next(&app, "/Wiki/uno"), "/Wiki/Segunda%20parte");
+        assert!(pending::read(&app, "gaia", "Wiki/dos.md").is_none());
+        let pending_content = pending::read(&app, "gaia", &dos).expect("pending renamed").content;
+        assert!(pending_content.contains("# Segunda parte\n\nTexto nuevo"));
+        // Renaming is not an edit made in Notia: Merge does not ask.
+        merge(&app, &space, MergePayload { path: dos.clone(), force: false }).expect("merged");
+        assert!(read("Wiki/Segunda parte.md").contains("# Segunda parte\n\nTexto nuevo"));
+
+        // Only capitals: the file stays and the title changes.
+        assert_eq!(renamed(&app, &space, "Wiki/uno.md", "UNO").expect("capitals"), "Wiki/uno.md");
+        assert!(read("Wiki/uno.md").contains("# UNO\n"));
+
+        // A name taken in the folder, an empty one and a page outside the space.
+        create(&app, &space, CreatePayload { kind: "page".into(), folder: "Wiki".into(), title: "tres".into(), after: None }).expect("tres");
+        assert_eq!(renamed(&app, &space, "Wiki/tres.md", "Segunda parte").unwrap_err().code, BackendErrorCode::Conflict);
+        assert!(read("Wiki/tres.md").contains("# tres\n"));
+        assert_eq!(renamed(&app, &space, "Wiki/tres.md", "  ").unwrap_err().code, BackendErrorCode::InvalidInput);
+        assert_eq!(renamed(&app, &space, "Privado/secreto.md", "Otro").unwrap_err().code, BackendErrorCode::Forbidden);
+        assert!(folder.join("Privado/secreto.md").exists());
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
     }
 
     #[test]

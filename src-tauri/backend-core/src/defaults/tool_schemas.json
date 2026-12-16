@@ -7927,7 +7927,7 @@
     }
   },
   "wiki_read_page": {
-    "description": "Lee una página de esta wiki: su título, si está publicada, si tiene cambios pendientes y su cuerpo en Markdown (content), sin el frontmatter, que conserva la wiki. Si tiene una versión pendiente, devuelve esa, que es la que el Owner está editando. Usala antes de opinar sobre una página o cambiarla.",
+    "description": "Lee una página de esta wiki: su título, si está publicada, si tiene cambios pendientes, su cuerpo en Markdown (content), sin el frontmatter, que conserva la wiki, y las páginas de alrededor en el orden de lectura (around: anterior y siguiente). Si tiene una versión pendiente, devuelve esa, que es la que el Owner está editando. Usala antes de opinar sobre una página o cambiarla, y leé también las de alrededor antes de escribirla, para seguir su lenguaje y continuar desde lo que ya explican (no para copiar su estructura: la de cada página sale de su contenido).",
     "parameters": {
       "type": "object",
       "required": [
@@ -8037,6 +8037,61 @@
         "after": {
           "type": "string",
           "description": "Ruta de la página que la precede en el orden de lectura."
+        }
+      }
+    }
+  },
+  "wiki_save_style": {
+    "description": "Guarda la guía de estilo de esta wiki, tu memoria de cómo se escribe: qué lenguaje usa (idioma y variante, trato al lector, tono, términos que prefiere) y qué convenciones comparten sus páginas (componentes que usa y para qué, notación, ejemplos, enlaces, código). No es un molde: no guardes una estructura fija ni una secuencia de secciones para todas las páginas, porque la forma de cada una sale de su contenido; las secciones que se repiten van como repertorio («cuando el tema lo pide, …»). Reemplaza la guía entera: mandá todas las pautas, las que ya estaban (si siguen valiendo) y las nuevas, una por ítem, breves y concretas. No pide confirmación ni cambia páginas. Usala cuando notes una convención de la wiki que la guía no tiene o el Owner te corrija el estilo.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "notes"
+      ],
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "La guía completa, una pauta por ítem (como mucho 40 pautas de 400 caracteres)."
+        }
+      }
+    }
+  },
+  "list_device_locations": {
+    "description": "Lista los teléfonos y tabletas Android que comparten su ubicación con esta computadora y la última posición de cada uno: hora local (localTime), hace cuántos minutos (minutesAgo), precisión en metros, enlace al mapa (mapUrl) y stale cuando la posición tiene más de 5 minutos. Cada dispositivo manda una posición por minuto mientras comparte. Sin dispositivos, note explica cómo encender la función.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  "get_device_location": {
+    "description": "Dónde está un dispositivo Android que comparte su ubicación y por dónde anduvo: su última posición y las anteriores, de la más nueva a la más vieja, cada una con su hora local, su precisión, su mapa y a cuántos metros queda de la última (metersFromLast). El teléfono manda una posición por minuto; la computadora guarda las últimas 12 horas.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "El dispositivo: su nombre (o una parte, por ejemplo «samsung» o «tablet»: el nombre es la marca y el modelo) o su deviceId de list_device_locations. Omitilo si hay uno solo."
+        },
+        "history": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120,
+          "description": "Cuántas posiciones anteriores traer (0 a 120, una por minuto). Por defecto, 10."
+        }
+      }
+    }
+  },
+  "request_device_location": {
+    "description": "Le pide a los dispositivos Android que comparten su ubicación una posición nueva en este momento y espera hasta 45 segundos su respuesta. answered trae los que respondieron, con su posición recién tomada; noAnswer, los que no (sin conexión, apagados o con Notia cerrado sin «Mantener Notia activo»), con su última posición conocida; message lo resume. Usala cuando la persona quiere la ubicación actual y la última tiene stale en true, o cuando pide actualizarla.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "El dispositivo que importa: su nombre (o una parte) o su deviceId. Sin él, espera a todos los que compartieron su ubicación en la última media hora."
         }
       }
     }

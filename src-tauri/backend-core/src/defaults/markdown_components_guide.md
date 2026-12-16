@@ -13,6 +13,7 @@ Bloques de código y visuales (bloques cercados con lenguaje):
 - Fórmulas: `$x^2$` en la línea, `$$…$$` o ```latex en bloque.
 - Diagramas: ```mermaid.
 - Gráficos interactivos: ```xgraph (más abajo está su guía).
+- Imágenes SVG: ```svg para un dibujo quieto y ```svg-animated para uno animado con SMIL (`<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`). Adentro va un solo `<svg>…</svg>` (con `viewBox`; `width` fija su tamaño, sin él ocupa el ancho de la página) y un `<title>` que lo describe. Notia quita los scripts, `<foreignObject>`, los enlaces, los eventos (`onclick`…) y todo lo que se cargue de afuera (imágenes solo como `data:` y referencias solo `#id`). No lleva `<!DOCTYPE>` ni entidades como `&nbsp;` (usá el carácter o `&#…;`), y va con colores explícitos (no hereda los del tema). En ```svg las animaciones se quitan; las que dependen de un clic no corren. El animado tiene «Reiniciar», «Pausar», «Bucle» y «Una vez», que usan la duración de una pasada: escribí `dur` y `begin` con tiempos (`2s`, `500ms`), no con eventos.
 
 Bloques de GitBook. Cada etiqueta va sola en su línea, con líneas en blanco alrededor; un bloque mal cerrado queda como texto.
 - Aviso: `{% hint style="info" %}` … `{% endhint %}`; style: info, success, warning, danger.

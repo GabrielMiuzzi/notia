@@ -235,6 +235,7 @@ object NotiaBackendBridge {
             plugins["LibraryDatabasePlugin"] = LibraryDatabasePlugin(host)
             plugins["ContinuityPlugin"] = ContinuityPlugin(host)
             plugins["SpeechPermissionPlugin"] = SpeechPermissionPlugin(host)
+            plugins["LocationPlugin"] = LocationPlugin(host)
         }
     }
 

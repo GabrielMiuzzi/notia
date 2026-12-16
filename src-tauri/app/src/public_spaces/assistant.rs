@@ -5,8 +5,14 @@
 //! events and questions reach the page through a stream of JSON lines, as
 //! the published Task Manager's chat. The tools read and write the pages
 //! with the editor's checks (`owner.rs`): a change to a published page goes
-//! to its pending version until Merge. The rules are in
-//! `backend-core::public_spaces::assistant`.
+//! to its pending version until Merge. Each turn also gets the beginning
+//! of the pages around the open one and the wiki's style guide, a note of
+//! the library (`.agent/wikis/<space>/style.md`) the assistant keeps with
+//! `wiki_save_style` so the wiki stays uniform; a new chat does not forget
+//! it. The Owner may write rules for the wiki in another hidden note
+//! (`rules.md` of the same folder): a turn follows them as the agent
+//! follows the library's `rules.md`, which it does not read. The rules of
+//! the code are in `backend-core::public_spaces::assistant`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,9 +27,9 @@ use sha2::{Digest, Sha256};
 use crate::backend::chat_history::{ChatRole, StoredChatMessage};
 use crate::backend::gitbook_blocks::document_title;
 use crate::backend::public_spaces::assistant::{
-    self as rules, apply_edits, context_block, create_args, edit_args, edit_summary, new_page_body, pages_view, read_args, saved_note,
-    search_args, split_page, with_body, write_args, write_summary, CREATE_TOOL, EDIT_TOOL, LIST_TOOL, MAX_KEPT_MESSAGES, READ_TOOL, SEARCH_TOOL,
-    WRITE_TOOL,
+    self as rules, apply_edits, context_block, create_args, edit_args, edit_summary, excerpt, new_page_body, pages_around, pages_view, parse_style,
+    read_args, render_style, rules_of, rules_path, saved_note, search_args, split_page, style_args, style_path, with_body, write_args, write_summary, TurnContext,
+    AROUND_DISTANCE, AROUND_EXCERPT_CHARS, CREATE_TOOL, EDIT_TOOL, LIST_TOOL, MAX_KEPT_MESSAGES, READ_TOOL, SEARCH_TOOL, STYLE_TOOL, WRITE_TOOL,
 };
 use crate::backend::public_spaces::editing::{entry_name, is_creatable_folder, is_editable_page};
 use crate::backend::public_spaces::search::{plain_text, search, SearchDocument};
@@ -167,13 +173,59 @@ struct StreamRequest {
     page: Option<String>,
 }
 
-/// The context block of a turn: the wiki and the page the Owner has open.
+/// The guidelines of the wiki's style guide; none when it has no note yet.
+fn read_style(app: &AppHandle, space: &PublicSpace) -> Result<Vec<String>, BackendError> {
+    let source = crate::library_documents::with_documents(app, &space.library_id, |documents| documents.read(&style_path(&space.id)))?;
+    Ok(source.as_deref().map(parse_style).unwrap_or_default())
+}
+
+/// The rules the Owner wrote for the wiki; none when its note has none.
+fn read_rules(app: &AppHandle, space: &PublicSpace) -> Result<Option<String>, BackendError> {
+    let source = crate::library_documents::with_documents(app, &space.library_id, |documents| documents.read(&rules_path(&space.id)))?;
+    Ok(source.as_deref().and_then(rules_of))
+}
+
+/// The rules of the wiki whose chat runs the turn `request_id`, of the
+/// library `library_id`: they take the place of the library's `rules.md`.
+pub(crate) fn turn_rules(app: &AppHandle, library_id: &str, request_id: &str) -> Result<Option<String>, BackendError> {
+    let Some(space) = space_of_turn(app, request_id).and_then(|id| super::space(app, &id)).filter(|space| space.library_id == library_id) else {
+        return Ok(None);
+    };
+    read_rules(app, &space)
+}
+
+/// The page as the Owner edits it: its pending version when it has one.
+fn edited_source(app: &AppHandle, space: &PublicSpace, path: &str, note: &str) -> String {
+    owner::pending_source(app, &space.library_id, path).unwrap_or_else(|| note.to_string())
+}
+
+/// The context block of a turn: the wiki, the page the Owner has open, the
+/// beginning of the pages around it and the wiki's style guide.
 fn turn_context(app: &AppHandle, space: &PublicSpace, page: Option<&str>) -> Result<String, BackendError> {
     let snapshot = super::snapshot(app, &space.id)?;
     let site = snapshot.site_for(true);
     let pages = site.listed_pages();
     let open = page.and_then(|path| pages.iter().find(|listed| listed.path.eq_ignore_ascii_case(path))).map(|listed| (listed.path, listed.title));
-    Ok(context_block(site.name(), pages.len(), open))
+    let order: Vec<(&str, &str)> = pages.iter().map(|listed| (listed.path, listed.title)).collect();
+    let around = open
+        .map(|(path, _)| pages_around(&order, path, AROUND_DISTANCE))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|near| {
+            let listed = pages.iter().find(|listed| listed.path == near.path)?;
+            Some((near, excerpt(&edited_source(app, space, listed.path, listed.source), AROUND_EXCERPT_CHARS)))
+        })
+        .collect();
+    Ok(context_block(&TurnContext {
+        wiki: site.name(),
+        page_count: pages.len(),
+        open_page: open,
+        around,
+        style: read_style(app, space)?,
+        style_path: style_path(&space.id),
+        has_rules: read_rules(app, space)?.is_some(),
+        rules_path: rules_path(&space.id),
+    }))
 }
 
 fn write_line<S: Write>(stream: &mut S, value: &Value) -> std::io::Result<()> {
@@ -391,11 +443,35 @@ fn list(app: &AppHandle, space: &PublicSpace) -> Result<Value, BackendError> {
     Ok(pages_view(site.name(), site.roots(), &site.listed_pages(), |path| pending::read(app, &space.library_id, path).is_some()))
 }
 
+/// Reads a page and names the pages around it, so the model can read them
+/// before writing it.
 fn read(app: &AppHandle, space: &PublicSpace, arguments: &Value) -> Result<Value, BackendError> {
     let args = read_args(arguments)?;
     let page = open_page(app, space, &args.path)?;
     let (_, body) = split_page(&page.source);
-    Ok(json!({ "path": page.path, "title": page.title(), "published": page.published, "pendingChanges": page.pending, "content": body }))
+    let snapshot = super::snapshot(app, &space.id)?;
+    let order: Vec<(&str, &str)> = snapshot.site_for(true).listed_pages().iter().map(|listed| (listed.path, listed.title)).collect();
+    let around: Vec<Value> =
+        pages_around(&order, &page.path, 1).iter().map(|near| json!({ "position": near.position(), "path": near.path, "title": near.title })).collect();
+    Ok(json!({ "path": page.path, "title": page.title(), "published": page.published, "pendingChanges": page.pending, "content": body, "around": around }))
+}
+
+/// Saves the wiki's style guide in its note, whole.
+fn save_style(app: &AppHandle, space: &PublicSpace, arguments: &Value) -> Result<Value, BackendError> {
+    let args = style_args(arguments)?;
+    let path = style_path(&space.id);
+    let content = render_style(&space.name, &args.notes);
+    crate::library_documents::with_documents(app, &space.library_id, |documents| {
+        let current = documents.read(&path)?;
+        documents.write(&path, current.as_deref(), &content)
+    })?;
+    Ok(json!({
+        "ok": true,
+        "changed": true,
+        "path": path,
+        "notes": args.notes.len(),
+        "note": "Guía de estilo guardada: va en el contexto de los próximos turnos, también en un chat nuevo.",
+    }))
 }
 
 /// Searches the pages as the Owner edits them: drafts and pending versions too.
@@ -450,6 +526,7 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
             save_page(app, &space, &page, source)
         }
         CREATE_TOOL => create(app, &space, arguments),
+        STYLE_TOOL => save_style(app, &space, arguments),
         _ => Err(BackendError::new(BackendErrorCode::Unsupported, "La wiki no tiene esa herramienta.", false)),
     }
 }
@@ -559,6 +636,7 @@ mod tests {
         let read = execute_tool(&app, &owner, READ_TOOL, &json!({ "path": "Wiki/uno.md" })).expect("read");
         assert_eq!(read["content"], "# Uno\n");
         assert_eq!(read["published"], true);
+        assert_eq!(read["around"], json!([{ "position": "siguiente", "path": "Wiki/dos.md", "title": "Dos" }]));
         assert!(execute_tool(&app, &owner, READ_TOOL, &json!({ "path": "Privado/secreto.md" })).is_err());
 
         // A published page keeps its note: the change waits for Merge.
@@ -590,6 +668,76 @@ mod tests {
         end_turn(&app, "turno-1");
         assert_eq!(code(execute_tool(&app, &owner, LIST_TOOL, &json!({}))), BackendErrorCode::Forbidden);
         let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    #[test]
+    fn each_turn_sees_the_pages_around_and_the_style_guide_it_keeps() {
+        let (app, space, folder) = super::super::owner::tests::setup();
+        std::fs::write(folder.join("Wiki/dos.md"), "---\ncontexto: \"#Publico\"\ncreatedAt: 2\nnextPage: N/A\npreviousPage: \"[[Wiki/uno.md]]\"\n---\n# Dos\n\nVos configurás la app así.\n").expect("dos");
+        crate::library_inventory::reindex_library(&app, "gaia").expect("index");
+        super::super::forget_snapshots(&app, "gaia");
+
+        // Without a guide: the turn is told to make one, with the page after the open one.
+        let context = turn_context(&app, &space, Some("Wiki/uno.md")).expect("context");
+        assert!(context.contains("### siguiente — «Dos» (Wiki/dos.md)\n# Dos\n\nVos configurás la app así."), "{context}");
+        assert!(context.contains("Todavía no hay guía"));
+
+        // The guide is saved without asking, in a note of the library outside the wiki.
+        let owner = context_of("turno-estilo");
+        start_turn(&app, "wiki", "turno-estilo").expect("turn");
+        let saved = execute_tool(&app, &owner, STYLE_TOOL, &json!({ "notes": ["Voseo: «vos configurás».", "Cada página empieza con un párrafo de qué se logra."] })).expect("style");
+        assert_eq!(saved["path"], ".agent/wikis/wiki/style.md");
+        assert!(execute_tool(&app, &owner, STYLE_TOOL, &json!({ "notes": [] })).is_err());
+        end_turn(&app, "turno-estilo");
+        let note = file(&folder, ".agent/wikis/wiki/style.md");
+        assert!(note.starts_with("# Estilo de la wiki «Wiki»") && note.contains("- Voseo: «vos configurás».\n"), "{note}");
+
+        // A new chat keeps it, and the Owner's corrections reach the next turn.
+        clear(&app, &space).expect("new chat");
+        std::fs::write(folder.join(".agent/wikis/wiki/style.md"), format!("{note}- Ejemplos en Python.\n")).expect("corrected");
+        let context = turn_context(&app, &space, Some("Wiki/dos.md")).expect("context");
+        assert!(context.contains("- Voseo: «vos configurás».\n") && context.contains("- Ejemplos en Python.\n"), "{context}");
+        assert!(context.contains("### anterior — «Uno» (Wiki/uno.md)"));
+        // The guide is not a page of the wiki.
+        assert_eq!(super::super::snapshot(&app, "wiki").expect("snapshot").site_for(true).listed_pages().len(), 2);
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    #[test]
+    fn the_rules_the_owner_writes_reach_the_turns_of_the_wiki_only() {
+        let (app, space, folder) = super::super::owner::tests::setup();
+        let opened = super::super::public_space_rules(app.clone(), super::super::OpenPayload { id: "wiki".into() }).expect("rules");
+        assert_eq!((opened.library_id.as_str(), opened.path.as_str(), opened.created), ("gaia", ".agent/wikis/wiki/rules.md", true));
+        assert!(!super::super::public_space_rules(app.clone(), super::super::OpenPayload { id: "wiki".into() }).expect("rules").created);
+        assert!(super::super::public_space_rules(app.clone(), super::super::OpenPayload { id: "otra".into() }).is_err());
+        let note = file(&folder, ".agent/wikis/wiki/rules.md");
+        assert!(note.starts_with("# Reglas de la wiki «Wiki»"), "{note}");
+
+        // What Notia wrote is not a rule yet.
+        start_turn(&app, "wiki", "turno-reglas").expect("turn");
+        assert_eq!(turn_rules(&app, "gaia", "turno-reglas").expect("rules"), None);
+        assert!(turn_context(&app, &space, None).expect("context").contains("no tiene reglas propias"));
+
+        std::fs::write(folder.join(".agent/wikis/wiki/rules.md"), format!("{note}- Cada página termina con ejercicios.\n")).expect("rules written");
+        let rules = turn_rules(&app, "gaia", "turno-reglas").expect("rules").expect("some rules");
+        assert!(rules.ends_with("- Cada página termina con ejercicios."), "{rules}");
+        assert!(turn_context(&app, &space, None).expect("context").contains("tiene reglas propias"));
+        // Only the turn of that wiki, of its library.
+        assert_eq!(turn_rules(&app, "otra", "turno-reglas").expect("rules"), None);
+        assert_eq!(turn_rules(&app, "gaia", "turno-de-otro-chat").expect("rules"), None);
+        end_turn(&app, "turno-reglas");
+        assert_eq!(turn_rules(&app, "gaia", "turno-reglas").expect("rules"), None);
+
+        // The note is not a page of the wiki, nor something the Owner's editor opens.
+        crate::library_inventory::reindex_library(&app, "gaia").expect("index");
+        super::super::forget_snapshots(&app, "gaia");
+        assert_eq!(super::super::snapshot(&app, "wiki").expect("snapshot").site_for(true).listed_pages().len(), 2);
+        assert!(open_page(&app, &space, ".agent/wikis/wiki/rules.md").is_err());
+        let _ = std::fs::remove_dir_all(folder.parent().expect("root"));
+    }
+
+    fn context_of(request_id: &str) -> BackendRequestContext {
+        context(request_id, OWNER_LIBRARY_USER_ID)
     }
 
     #[test]

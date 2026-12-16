@@ -61,6 +61,9 @@ pub(crate) struct PublicSpacesState {
     /// (`assistant.rs`).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     assistant_turns: Mutex<HashMap<String, String>>,
+    /// The readers' metrics of each space (`metrics.rs`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    metrics: Mutex<metrics::MetricsCache>,
     errors: Mutex<HashMap<String, String>>,
 }
 
@@ -380,6 +383,45 @@ pub(crate) fn public_space_open(app: AppHandle, payload: OpenPayload) -> Result<
     server::open_in_browser(&format!("http://127.0.0.1:{}/", space.port))
 }
 
+/// The note of a wiki's rules, to open it in Notia.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RulesNote {
+    library_id: String,
+    path: String,
+    created: bool,
+}
+
+/// The note of the rules of the saved space `id`, which its chat follows:
+/// Notia creates it, with what it is for, the first time. It is a hidden
+/// note of the library, outside what any space publishes.
+pub(crate) fn public_space_rules(app: AppHandle, payload: OpenPayload) -> Result<RulesNote, BackendError> {
+    use crate::backend::public_spaces::assistant::{rules_path, rules_template};
+    let space = space(&app, &payload.id).ok_or_else(|| BackendError::invalid_input("Guardá el espacio antes de escribir sus reglas."))?;
+    let path = rules_path(&space.id);
+    let created = crate::library_documents::with_documents(&app, &space.library_id, |documents| {
+        if documents.read(&path)?.is_some() {
+            return Ok(false);
+        }
+        documents.write(&path, None, &rules_template(&space.name)).map(|_| true)
+    })?;
+    Ok(RulesNote { library_id: space.library_id, path, created })
+}
+
+/// The rules of the wiki whose chat runs the turn `request_id`, for the
+/// agent's rules of that turn.
+pub(crate) fn assistant_rules(app: &AppHandle, library_id: &str, request_id: &str) -> Result<Option<String>, BackendError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        assistant::turn_rules(app, library_id, request_id)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, library_id, request_id);
+        Ok(None)
+    }
+}
+
 /// Plugin that publishes the saved spaces when Notia starts (not on a client
 /// of a host, whose library is the host's).
 pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
@@ -447,6 +489,8 @@ fn remember_error(app: &AppHandle, id: &str, error: Option<String>) {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod assistant;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod metrics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod owner;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

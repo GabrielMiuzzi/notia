@@ -58,6 +58,36 @@ const MOVABLE_SPACE = {
   ],
 }
 
+/** The movable index with a second group, to order the groups. */
+const TWO_GROUPS_SPACE = {
+  ...MOVABLE_SPACE,
+  groups: [
+    ...MOVABLE_SPACE.groups,
+    { title: 'Temas', folder: 'Curso/Temas', entries: [{ url: '/Curso/Temas/Dos', title: 'Dos', children: [], draft: false, path: 'Curso/Temas/Dos.md' }] },
+  ],
+}
+
+const METRICS = {
+  visitors: 2,
+  visits: 5,
+  pageCount: 4,
+  averageCoverage: 63,
+  places: [
+    { country: 'AR', region: 'Mendoza', visitors: 1, visits: 4 },
+    { country: null, region: null, visitors: 1, visits: 1 },
+  ],
+  devices: {
+    kinds: [{ label: 'Teléfono', visitors: 1, visits: 4 }, { label: 'Computadora', visitors: 1, visits: 1 }],
+    systems: [{ label: 'Android', visitors: 1, visits: 4 }, { label: 'Windows', visitors: 1, visits: 1 }],
+    browsers: [{ label: 'Chrome', visitors: 2, visits: 5 }],
+  },
+  readers: [
+    { id: 'a1b2c3d4e5f60718', tag: 'a1b2c3d4', note: 'Ana, del curso', country: 'AR', region: 'Mendoza', device: 'Teléfono', system: 'Android', browser: 'Chrome', visits: 4, firstSeen: 0, lastSeen: 1_700_000_000_000, pagesRead: 3, coverage: 75 },
+    { id: 'ffeeddccbbaa0099', tag: 'ffeeddcc', note: null, country: null, region: null, device: 'Computadora', system: 'Windows', browser: 'Chrome', visits: 1, firstSeen: 0, lastSeen: 1_600_000_000_000, pagesRead: 2, coverage: 50 },
+  ],
+  matching: 2,
+}
+
 function page(url: string, title: string, extra: Record<string, unknown> = {}) {
   return { url, title, description: null, html: `<p>Texto de ${title}</p>`, outline: [], trail: [], previous: null, next: null, modifiedAt: null, ...extra }
 }
@@ -82,6 +112,10 @@ function serveSite(session: { available: boolean; owner: boolean; username?: str
       return respond({})
     }
     if (url.pathname === '/api/owner/session') return respond(session)
+    if (url.pathname === '/api/owner/metrics') {
+      const query = url.searchParams.get('q') ?? ''
+      return respond({ ...METRICS, readers: METRICS.readers.filter((reader) => reader.tag.startsWith(query) || reader.note?.includes(query)) })
+    }
     if (url.pathname === '/api/space') return respond(space)
     if (url.pathname === '/api/page') {
       const path = url.searchParams.get('path')
@@ -177,6 +211,8 @@ describe('PublicSpaceApp for the Owner', () => {
     borrador.focus()
     expect(fireEvent.contextMenu(borrador, { clientX: 40, clientY: 60 })).toBe(false)
     const menu = screen.getByRole('menu', { name: 'Borrador' })
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', { name: 'Cambiar nombre' }))
+    fireEvent.keyDown(document.activeElement as Element, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(within(menu).getByRole('menuitem', { name: 'Eliminar página' }))
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('menu', { name: 'Borrador' })).toBeNull()
@@ -199,6 +235,51 @@ describe('PublicSpaceApp for the Owner', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Agregar en Guías' }))
     expect(screen.queryByRole('menuitem', { name: 'Eliminar carpeta' })).toBeNull()
+  })
+
+  it('renames a page from its right-click menu or from the bar of the open page', async () => {
+    const posts = serveSite({ available: true, owner: true }, MOVABLE_SPACE, {
+      '/api/owner/rename': [
+        () => respond({ path: 'Curso/Borrador.md', url: '/Curso/Borrador' }),
+        () => respond({ error: 'Ya hay una página con ese nombre en esa carpeta.' }, 409),
+        () => respond({ path: 'Curso/Siguiente.md', url: '/Curso/Siguiente' }),
+      ],
+    })
+    window.history.replaceState(null, '', '/Curso/Borrador')
+    render(<PublicSpaceApp />)
+    await screen.findByTestId('owner-editor')
+    const index = screen.getByRole('navigation', { name: 'Índice' })
+
+    // The menu of another page: the name starts filled in, and an unchanged one is not sent.
+    fireEvent.contextMenu(within(index).getByRole('link', { name: 'Índice' }), { clientX: 40, clientY: 60 })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Cambiar nombre' }))
+    let dialog = screen.getByRole('dialog', { name: 'Cambiar nombre' })
+    const field = within(dialog).getByRole('textbox', { name: 'Nombre de la página' }) as HTMLInputElement
+    expect(field.value).toBe('Índice')
+    expect((within(dialog).getByRole('button', { name: 'Cambiar nombre' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+
+    // From the bar of the open page: an error stays in the dialog.
+    const bar = screen.getByRole('toolbar', { name: 'Edición de la página' })
+    fireEvent.click(within(bar).getByRole('button', { name: 'Cambiar nombre' }))
+    dialog = screen.getByRole('dialog', { name: 'Cambiar nombre' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Borrador final' } })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cambiar nombre' })) })
+    expect(posts.filter((post) => post.path === '/api/owner/rename')).toEqual([{ path: '/api/owner/rename', body: { path: 'Curso/Borrador.md', title: 'Borrador final' } }])
+    expect(screen.queryByRole('dialog', { name: 'Cambiar nombre' })).toBeNull()
+    expect(window.location.pathname).toBe('/Curso/Borrador')
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Cambiar nombre' }))
+    dialog = screen.getByRole('dialog', { name: 'Cambiar nombre' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Índice' } })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cambiar nombre' })) })
+    expect(within(dialog).getByRole('alert').textContent).toContain('Ya hay una página con ese nombre')
+
+    // A new file name: the open page follows its new address.
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Siguiente' } })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cambiar nombre' })) })
+    await waitFor(() => expect(window.location.pathname).toBe('/Curso/Siguiente'))
+    expect((await screen.findByText(/Nombre cambiado/)).textContent).toContain('la dirección de la página')
   })
 
   it('deletes a folder with all it holds from its visible menu or a right click', async () => {
@@ -256,6 +337,107 @@ describe('PublicSpaceApp for the Owner', () => {
     expect(group.dataset.drop).toBeUndefined()
     expect(posts).toEqual([{ path: '/api/owner/move', body: { path: 'Curso/Indice.md', placement: 'inside', folder: 'Curso/Guias' } }])
     expect(window.location.pathname).toBe('/Curso/Guias/Indice')
+  })
+
+  it('drags a group before another one, and Rust orders the index', async () => {
+    const posts = serveSite({ available: true, owner: true }, TWO_GROUPS_SPACE)
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    const grip = await screen.findByRole('button', { name: 'Mover la carpeta Temas' })
+    const guides = screen.getByRole('heading', { level: 2, name: 'Guías' }).parentElement as HTMLElement
+    vi.spyOn(document, 'elementFromPoint').mockReturnValue(guides)
+    fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 10, clientY: 90 })
+    fireEvent.pointerMove(grip, { pointerId: 1, clientX: 10, clientY: 40 })
+    // A folder goes next to the row, never inside it.
+    expect(guides.dataset.drop).toBe('before')
+    await act(async () => { fireEvent.pointerUp(grip, { pointerId: 1, clientX: 10, clientY: 40 }) })
+    expect(guides.dataset.drop).toBeUndefined()
+    expect(posts).toEqual([{ path: '/api/owner/move-folder', body: { folder: 'Curso/Temas', placement: 'before', target: 'Curso/Guias' } }])
+    expect((await screen.findByText(/Carpeta movida/)).textContent).toContain('el orden de lectura se actualizó')
+  })
+
+  it('moves a group past its neighbour with the arrows of its grip', async () => {
+    const posts = serveSite({ available: true, owner: true }, TWO_GROUPS_SPACE)
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    const first = await screen.findByRole('button', { name: 'Mover la carpeta Guías' })
+    // Above the first group there are only the loose pages, which stay first.
+    fireEvent.keyDown(first, { key: 'ArrowUp' })
+    await act(async () => { fireEvent.keyDown(first, { key: 'ArrowDown' }) })
+    expect(posts).toEqual([{ path: '/api/owner/move-folder', body: { folder: 'Curso/Guias', placement: 'after', target: 'Curso/Temas' } }])
+  })
+
+  it('tags the pages and the groups that wait for Merge or to be published', async () => {
+    const space = {
+      ...MOVABLE_SPACE,
+      groups: [
+        { ...MOVABLE_SPACE.groups[0], merge: true, unpublished: true, entries: [
+          { ...MOVABLE_SPACE.groups[0].entries[0], merge: true, unpublished: false },
+          { ...MOVABLE_SPACE.groups[0].entries[1], merge: false, unpublished: true },
+        ] },
+        { ...MOVABLE_SPACE.groups[1], merge: false, unpublished: false },
+      ],
+    }
+    serveSite({ available: true, owner: true }, space)
+    window.history.replaceState(null, '', '/Curso/Indice')
+    render(<PublicSpaceApp />)
+    const index = await screen.findByRole('navigation', { name: 'Índice' })
+    const row = (name: string) => within(index).getByRole('link', { name }).closest('.ps-nav-row') as HTMLElement
+    expect(within(row('Índice')).getByText('Merge').getAttribute('title')).toBe('Tiene cambios esperando Merge')
+    expect(within(row('Índice')).queryByText('Sin publicar')).toBeNull()
+    expect(within(row('Borrador')).getByText('Sin publicar')).toBeTruthy()
+    // A group with nothing waiting has no tags.
+    const guides = screen.getByRole('heading', { level: 2, name: 'Guías' }).parentElement as HTMLElement
+    expect(guides.querySelector('.ps-nav-tag')).toBeNull()
+  })
+
+  it('opens the readers\' metrics in a page of their own from the button beside «Cerrar sesión»', async () => {
+    window.history.replaceState(null, '', '/')
+    serveSite({ available: true, owner: true })
+    render(<PublicSpaceApp />)
+    const button = await screen.findByRole('button', { name: 'Métricas de lectores' })
+    await act(async () => { fireEvent.click(button) })
+    expect(window.location.pathname).toBe('/.notia/metricas')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Métricas de lectores' })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await screen.findByText('Lectores únicos', { selector: 'dt' })
+    const tile = (label: string) => screen.getByText(label, { selector: 'dt' }).nextElementSibling?.textContent
+    expect(tile('Lectores únicos')).toBe('2')
+    expect(tile('Leído en promedio')).toBe('63 %')
+    expect(within(screen.getByRole('table', { name: 'Lugar de origen' })).getByText('Sin datos')).toBeTruthy()
+    expect(within(screen.getByRole('table', { name: 'Tipo' })).getByText('Teléfono')).toBeTruthy()
+    expect(within(screen.getByRole('table', { name: 'Navegador' })).getByText('Chrome')).toBeTruthy()
+    const readers = screen.getByRole('table', { name: 'Lectores' })
+    expect(within(readers).getAllByRole('row')[1].textContent).toContain('Teléfono · Android · Chrome')
+    expect(within(readers).getAllByRole('row')[1].textContent).toContain('75 % (3 de 4)')
+  })
+
+  it('finds a reader by tag and writes a note in Rust', async () => {
+    window.history.replaceState(null, '', '/.notia/metricas')
+    const posts = serveSite({ available: true, owner: true })
+    render(<PublicSpaceApp />)
+    const search = await screen.findByRole('searchbox', { name: 'Buscar por código o nota' })
+    fireEvent.change(search, { target: { value: 'ffee' } })
+    await waitFor(() => expect(within(screen.getByRole('table', { name: 'Lectores' })).getAllByRole('row')).toHaveLength(2))
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/api/owner/metrics?q=ffee'))).toBe(true)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Agregar una nota del lector ffeeddcc' })) })
+    const dialog = screen.getByRole('dialog', { name: 'Nota del lector ffeeddcc' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Nota' }), { target: { value: '  Luis  ' } })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar' })) })
+    expect(posts).toContainEqual({ path: '/api/owner/metrics/note', body: { id: 'ffeeddccbbaa0099', note: 'Luis' } })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('offers no metrics to a reader', async () => {
+    serveSite({ available: false, owner: false })
+    render(<PublicSpaceApp />)
+    await screen.findByRole('heading', { level: 1, name: 'Índice' })
+    expect(screen.queryByRole('button', { name: 'Métricas de lectores' })).toBeNull()
+    cleanup()
+    window.history.replaceState(null, '', '/.notia/metricas')
+    render(<PublicSpaceApp />)
+    expect(await screen.findByText(/Solo el Owner ve las métricas/)).toBeTruthy()
+    window.history.replaceState(null, '', '/')
   })
 
   it('signs in from this computer and shows the server error', async () => {

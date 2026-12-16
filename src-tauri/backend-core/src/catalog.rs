@@ -63,6 +63,9 @@ pub enum ToolPolicy {
     /// The pages of one public space's wiki: the Owner's assistant on the
     /// wiki's site, and nowhere else.
     Wiki,
+    /// Where the Owner's Android devices are: the positions they share with
+    /// this computer. The Owner's, in the app chats and their Telegram.
+    DeviceLocation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +290,7 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
     catalog.extend(script_tools());
     catalog.extend(workflow_tools());
     catalog.extend(wiki_tools());
+    catalog.extend(device_location_tools());
     catalog.into_iter().map(with_canonical_schema).collect()
 }
 
@@ -326,6 +330,23 @@ fn image_tools() -> Vec<ToolDefinition> {
             input_schema: serde_json::json!({"type": "object"}),
             scopes: vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager],
             read_only: false,
+            requires_confirmation: false,
+        })
+        .collect()
+}
+
+/// Where the Owner's phones and tablets are: they read what the devices
+/// sent, or ask them for a fix now (`request_device_location`), which
+/// changes nothing; none asks for confirmation.
+fn device_location_tools() -> Vec<ToolDefinition> {
+    super::device_location::DEVICE_LOCATION_TOOLS
+        .into_iter()
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: "Consulta la ubicación que comparten los dispositivos Android del Owner.".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            scopes: vec![BackendScope::Library],
+            read_only: true,
             requires_confirmation: false,
         })
         .collect()
@@ -418,20 +439,22 @@ fn workflow_tools() -> Vec<ToolDefinition> {
         .collect()
 }
 
-/// The wiki's assistant reads its pages freely; every change asks for
-/// confirmation with the text it changes. They exist only in the wiki's
+/// The wiki's assistant reads its pages freely; every change of a page
+/// asks for confirmation with the text it changes. Its style guide, which
+/// is not a page, is saved without asking. They exist only in the wiki's
 /// scope.
 fn wiki_tools() -> Vec<ToolDefinition> {
-    use super::public_spaces::assistant::{is_wiki_write_tool, WIKI_READ_TOOLS, WIKI_WRITE_TOOLS};
+    use super::public_spaces::assistant::{is_wiki_write_tool, STYLE_TOOL, WIKI_READ_TOOLS, WIKI_WRITE_TOOLS};
     WIKI_READ_TOOLS
         .into_iter()
         .chain(WIKI_WRITE_TOOLS)
+        .chain([STYLE_TOOL])
         .map(|name| ToolDefinition {
             name: name.to_string(),
             description: "Lee o cambia las páginas de la wiki.".to_string(),
             input_schema: serde_json::json!({"type": "object"}),
             scopes: vec![BackendScope::Wiki],
-            read_only: !is_wiki_write_tool(name),
+            read_only: WIKI_READ_TOOLS.contains(&name),
             requires_confirmation: is_wiki_write_tool(name),
         })
         .collect()
@@ -768,6 +791,7 @@ pub fn tool_policy(tool_name: &str) -> ToolPolicy {
         name if super::meeting_tools::is_meeting_write_tool(name) => ToolPolicy::MeetingWrite,
         name if super::image_generation::is_image_tool(name) => ToolPolicy::Images,
         name if super::terminal::is_terminal_tool(name) => ToolPolicy::Terminal,
+        name if super::device_location::is_device_location_tool(name) => ToolPolicy::DeviceLocation,
         name if super::browser::is_browser_tool(name) => ToolPolicy::Browser,
         name if super::whatsapp::is_whatsapp_tool(name) => ToolPolicy::WhatsApp,
         name if super::agent_scripts::is_script_tool(name) || super::workflows::tools::is_workflow_tool(name) => ToolPolicy::Scripts,
@@ -1027,6 +1051,22 @@ pub fn authorize_tool_call(
             "La herramienta financiera requiere autorización del contexto confidencial.",
             false,
         )),
+        // Where the Owner's devices are is the Owner's alone: the app chats
+        // (an AI task runs as one) and their Telegram; never a published
+        // board, Meeting, a chat without memory nor another user.
+        ToolPolicy::DeviceLocation
+            if context.actor.is_library_owner()
+                && matches!(context.channel, BackendChannel::App | BackendChannel::Telegram)
+                && !matches!(projection, ToolCatalogProjection::PublishedTaskManager)
+                && context.persistence_policy != super::context::PersistencePolicy::PublishedNoMemory =>
+        {
+            Ok(())
+        }
+        ToolPolicy::DeviceLocation => Err(BackendError::new(
+            BackendErrorCode::Forbidden,
+            "La ubicación de los dispositivos la consulta solo el Owner, desde los chats de la app o su Telegram.",
+            false,
+        )),
         // The wiki is edited only by the library's Owner, from its site.
         ToolPolicy::Wiki if context.actor.is_library_owner() && context.scope == BackendScope::Wiki => Ok(()),
         ToolPolicy::Wiki => Err(BackendError::new(
@@ -1158,7 +1198,7 @@ mod tests {
         tools.sort();
         assert_eq!(
             tools,
-            ["request_user_clarification", "request_user_confirmation", "wiki_create_page", "wiki_edit_page", "wiki_list_pages", "wiki_read_page", "wiki_search", "wiki_write_page"]
+            ["request_user_clarification", "request_user_confirmation", "wiki_create_page", "wiki_edit_page", "wiki_list_pages", "wiki_read_page", "wiki_save_style", "wiki_search", "wiki_write_page"]
         );
         // The same scope with any projection: no mail, memory, terminal nor library.
         assert_eq!(names(&wiki, &principal(), ToolCatalogProjection::Full).len(), tools.len());
@@ -1249,6 +1289,41 @@ mod tests {
         // Read-only chats and runs (the hourly review) leave it out.
         let read_only = restrict_tool_access(vec![terminal], ToolAccess::ReadOnly, true);
         assert!(read_only.is_empty());
+    }
+
+    #[test]
+    fn where_the_devices_are_is_the_owners_alone() {
+        let names = |context: &BackendRequestContext, principal: &AuthorizationPrincipal, projection| {
+            project_tool_catalog(context, principal, &canonical_tool_catalog(), projection)
+                .map(|tools| tools.into_iter().filter(|tool| crate::device_location::is_device_location_tool(&tool.name)).map(|tool| tool.name).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let owner = names(&context(BackendScope::Library), &principal(), ToolCatalogProjection::Full);
+        assert_eq!(owner, crate::device_location::DEVICE_LOCATION_TOOLS.map(String::from).to_vec());
+        let tool = canonical_tool_catalog().into_iter().find(|tool| tool.name == "get_device_location").expect("tool");
+        assert!(tool.read_only && !tool.requires_confirmation);
+        assert!(tool.input_schema["properties"]["device"].is_object());
+        assert_eq!(tool_policy("list_device_locations"), ToolPolicy::DeviceLocation);
+        assert_eq!(crate::tool_routing::tool_area("get_device_location"), Some(crate::tool_routing::ToolArea::Location));
+        let mut telegram = context(BackendScope::Library);
+        telegram.channel = BackendChannel::Telegram;
+        telegram.actor.external_identity =
+            Some(crate::context::ExternalIdentity { provider: "telegram".into(), user_id: "1".into(), chat_id: Some(1) });
+        assert_eq!(names(&telegram, &principal(), ToolCatalogProjection::Full).len(), 3);
+        // Another user, even with every context, a published board, Meeting
+        // and the wiki never get them.
+        let mut guest = context(BackendScope::Library);
+        guest.actor.library_user_id = "user-ana".into();
+        let guest_principal = AuthorizationPrincipal { library_user_id: "user-ana".into(), all_contexts: true, ..principal() };
+        assert!(names(&guest, &guest_principal, ToolCatalogProjection::Full).is_empty());
+        let mut published = context(BackendScope::TaskManager);
+        published.channel = BackendChannel::Published;
+        published.persistence_policy = super::super::PersistencePolicy::PublishedNoMemory;
+        assert!(names(&published, &principal(), ToolCatalogProjection::PublishedTaskManager).is_empty());
+        let mut meeting = context(BackendScope::Library);
+        meeting.channel = BackendChannel::Meeting;
+        assert!(names(&meeting, &principal(), ToolCatalogProjection::Full).is_empty());
+        assert!(names(&context(BackendScope::Wiki), &principal(), ToolCatalogProjection::Wiki).is_empty());
     }
 
     #[test]

@@ -15,6 +15,7 @@ import { adaptBlockColours, buildMermaidThemeVariables } from '../../mermaid/eng
 import type { XGraphTheme } from '../../../engines/markdown/xgraphEngine'
 import { drawIdes, wireIdes } from './ideEnhancer'
 import { nameQuizOptions, wireQuizzes } from '../../../engines/markdown/quizControls'
+import { wireSvgBlocks } from '../../../engines/markdown/svgBlocks'
 
 type HastNode =
   | { type: 'text'; value: string }
@@ -351,6 +352,7 @@ export async function enhanceArticle(root: HTMLElement, dark: boolean): Promise<
   wireCodeButtons(root)
   wireIdes(root, copyText)
   wireQuizzes(root)
+  wireSvgBlocks(root)
   nameQuizOptions(root, 'ps-choice')
   renderBoards(root, dark)
   // One touch failing to load leaves the others in place.

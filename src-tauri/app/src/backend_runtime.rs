@@ -903,6 +903,11 @@ impl notia_backend_core::AgentStateRepository for TauriAgentStateRepository {
         self.read_optional(library_id, ".agent/memory/rules.md")
     }
 
+    fn load_wiki_rules(&self, library_id: &str, request_id: &str) -> Result<Option<String>, BackendError> {
+        // The note of the wiki whose chat runs the turn (`.agent/wikis/`).
+        crate::public_spaces::assistant_rules(&self.app, library_id, request_id)
+    }
+
     fn load_thoughts(&self, library_id: &str) -> Result<Option<String>, BackendError> {
         // Asked for under the same owner and persistence checks as memory;
         // the agent writes them only with the `add_agent_thought` tool.
@@ -1277,10 +1282,14 @@ impl TauriBackendToolExecutor {
             "wiki_edit_page",
             "wiki_write_page",
             "wiki_create_page",
+            "wiki_save_style",
             "request_user_clarification",
             "request_user_confirmation",
             "search_web",
             "get_weather",
+            "list_device_locations",
+            "get_device_location",
+            "request_device_location",
             "set_agent_execution_plan",
             "set_task_execution_plan",
             "create_agent_plan",
@@ -5186,6 +5195,9 @@ impl ToolExecutor for TauriBackendToolExecutor {
                 crate::meeting::execute_agent_tool(&self.app, &context.library_id, name, &call.arguments)?
             }
             "get_weather" => crate::weather::execute_tool(&self.app, &context.library_id, &call.arguments)?,
+            name if notia_backend_core::device_location::is_device_location_tool(name) => {
+                crate::device_location::execute_tool(&self.app, name, &call.arguments)?
+            }
             name if notia_backend_core::public_spaces::assistant::is_wiki_tool(name) => {
                 crate::public_spaces::assistant_tool(&self.app, context, name, &call.arguments)?
             }

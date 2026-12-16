@@ -149,6 +149,7 @@ const WINDOW_PLUGINS: &[(&str, &str)] = &[
     ("notia-biometric", "BiometricPlugin"),
     ("notia-mobile", "DirectoryPickerPlugin"),
     ("notia-speech-permission", "SpeechPermissionPlugin"),
+    ("notia-location", "LocationPlugin"),
 ];
 
 #[cfg(target_os = "android")]

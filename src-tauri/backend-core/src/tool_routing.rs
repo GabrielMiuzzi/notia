@@ -82,10 +82,11 @@ pub enum ToolArea {
     Browser,
     WhatsApp,
     Scripts,
+    Location,
 }
 
 impl ToolArea {
-    pub const ALL: [ToolArea; 15] = [
+    pub const ALL: [ToolArea; 16] = [
         ToolArea::Library,
         ToolArea::Meeting,
         ToolArea::Tasks,
@@ -101,6 +102,7 @@ impl ToolArea {
         ToolArea::Browser,
         ToolArea::WhatsApp,
         ToolArea::Scripts,
+        ToolArea::Location,
     ];
 
     pub fn id(self) -> &'static str {
@@ -120,6 +122,7 @@ impl ToolArea {
             Self::Browser => "navegador",
             Self::WhatsApp => "whatsapp",
             Self::Scripts => "scripts",
+            Self::Location => "ubicacion",
         }
     }
 
@@ -140,6 +143,7 @@ impl ToolArea {
             Self::Browser => "Navegador web de la PC host: abrir y recorrer sitios, hacer clic, completar formularios y buscadores, usar una cuenta con la sesión iniciada, leer o capturar una página que necesita interacción (no para una búsqueda simple en la web)",
             Self::WhatsApp => "WhatsApp del usuario: ver sus chats habilitados, leer los mensajes y las imágenes que le mandaron, escribirle a alguien o a un grupo y mandarle un archivo de la biblioteca",
             Self::Scripts => "Scripts Python de soporte de .agent/scripts y workflows de .agent/workflows (cadenas de scripts, nodos IA e Imagen): correr uno como herramienta, escribir un script nuevo para un trabajo difícil, largo o repetitivo sin herramienta propia (procesar muchos archivos, convertir formatos, cálculos, análisis de datos, informes), o armar, cambiar o correr un workflow",
+            Self::Location => "Ubicación de los teléfonos y tabletas Android del usuario que la comparten con su computadora: dónde está un dispositivo ahora, por dónde anduvo, cuándo mandó su última posición y el mapa",
             Self::Actions => "Acciones IA: lo que la IA hace sola en un horario y te responde por Telegram (recordatorios, tareas a una hora o que se repiten, la revisión de cada hora): ver, crear, cambiar, pausar, borrar, ejecutar ahora o reintentar",
         }
     }
@@ -172,6 +176,7 @@ pub fn tool_area(name: &str) -> Option<ToolArea> {
         ToolPolicy::Browser => Some(ToolArea::Browser),
         ToolPolicy::WhatsApp => Some(ToolArea::WhatsApp),
         ToolPolicy::Scripts => Some(ToolArea::Scripts),
+        ToolPolicy::DeviceLocation => Some(ToolArea::Location),
         _ if matches!(name, "set_agent_execution_plan" | "create_agent_plan" | "update_agent_plan") => None,
         _ if name.contains("task") => Some(ToolArea::Tasks),
         _ => Some(ToolArea::Library),
@@ -810,6 +815,13 @@ fn is_whatsapp_request(message: &str) -> bool {
     WORDS.iter().any(|word| lowered.contains(word))
 }
 
+/// Whether a message asks where a device is.
+fn is_location_request(message: &str) -> bool {
+    const WORDS: [&str; 9] = ["ubicación", "ubicacion", "dónde está mi", "donde esta mi", "dónde quedó", "donde quedo", "gps", "localiz", "dónde anduvo"];
+    let lowered = message.to_lowercase();
+    WORDS.iter().any(|word| lowered.contains(word))
+}
+
 /// Whether a message asks to draw or change an image.
 fn is_image_request(message: &str) -> bool {
     const WORDS: [&str; 9] = ["imagen", "imágen", "dibuj", "ilustr", "logo", "generá una foto", "generame una foto", "foto de un", "foto de una"];
@@ -834,6 +846,8 @@ pub fn fallback_areas(message: &str, offered: &[ToolArea], with_attachments: boo
         &[ToolArea::WhatsApp, ToolArea::Library]
     } else if is_script_request(message) {
         &[ToolArea::Scripts, ToolArea::Library]
+    } else if is_location_request(message) {
+        &[ToolArea::Location, ToolArea::Library]
     } else {
         &[ToolArea::Library, ToolArea::Tasks, ToolArea::Routine, ToolArea::Agenda, ToolArea::Mail, ToolArea::Actions, ToolArea::Health, ToolArea::Gym]
     };
@@ -1152,6 +1166,7 @@ mod tests {
         assert_eq!(fallback_areas("abrí el navegador y entrá a mi homebanking", &all, false, None), vec![ToolArea::Browser, ToolArea::Library]);
         assert_eq!(fallback_areas("qué me escribió Juan por WhatsApp", &all, false, None), vec![ToolArea::WhatsApp, ToolArea::Library]);
         assert_eq!(fallback_areas("corré el script de los CSV", &all, false, None), vec![ToolArea::Scripts, ToolArea::Library]);
+        assert_eq!(fallback_areas("¿dónde está mi tablet?", &all, false, None), vec![ToolArea::Location, ToolArea::Library]);
         assert_eq!(
             fallback_areas("resumí la nota de ayer", &all, false, None),
             vec![ToolArea::Library, ToolArea::Tasks, ToolArea::Routine, ToolArea::Agenda, ToolArea::Mail, ToolArea::Actions, ToolArea::Health, ToolArea::Gym]

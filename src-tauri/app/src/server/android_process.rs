@@ -37,6 +37,8 @@ pub(crate) fn needs_window(class: &str, command: &str) -> bool {
         "BiometricPlugin" => true,
         "DirectoryPickerPlugin" => command == "pickDirectoryTree",
         "SpeechPermissionPlugin" => matches!(command, "checkPermissions" | "requestPermissions"),
+        // The location itself and its notification work without a screen.
+        "LocationPlugin" => command == "requestPermissions",
         "ContinuityPlugin" => matches!(command, "openUrl" | "copySecret" | "askNotifications"),
         _ => false,
     }
@@ -127,7 +129,13 @@ pub fn sync_once() -> bool {
         .spawn(move || {
             crate::host::threads::lower_priority();
             crate::sync_signal::mute_this_thread();
-            match crate::host::async_runtime::block_on(crate::host_mirror::sync(&app)) {
+            // The location of the phone, if it shares it and one is due,
+            // then the sync.
+            let synced = crate::host::async_runtime::block_on(async {
+                crate::device_location::report_if_due(&app).await;
+                crate::host_mirror::sync(&app).await
+            });
+            match synced {
                 Ok(_) => true,
                 Err(error) => {
                     log::info!("[notia:process] the periodic sync did not finish: {:?}", error.code);
@@ -163,6 +171,8 @@ mod tests {
         assert!(needs_window("ContinuityPlugin", "copySecret"));
         assert!(!needs_window("ContinuityPlugin", "beginWork"));
         assert!(!needs_window("LibraryDatabasePlugin", "query"));
+        assert!(needs_window("LocationPlugin", "requestPermissions"));
+        assert!(!needs_window("LocationPlugin", "currentLocation"));
 
         let native = Arc::new(Recorded::default());
         let register = registrar(native.clone(), Arc::new(RelayDialogs::default()));

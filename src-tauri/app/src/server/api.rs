@@ -18,9 +18,11 @@
 //! - `GET /api/file?path=`: a file of a registered library.
 //! - `PUT /api/sync/upload?libraryId=&path=&modifiedMs=`: a file of a
 //!   copy, its bytes as the body (streamed to disk, up to 2 GiB).
-//! - `GET /api/sync/wait?after=N&holdMs=M`: answers `{ revision }` when the
-//!   library served changed after revision `N`, or after `M` ms without
-//!   changes (long polling, for the copies of a Host).
+//! - `GET /api/sync/wait?after=N&locationRequests=R&holdMs=M`: answers
+//!   `{ revision, locationRequests }` when the library served changed after
+//!   revision `N`, the computer asked its phones for their location after
+//!   request `R`, or after `M` ms without either (long polling, for the
+//!   copies of a Host).
 //! - `GET /api/events[?since=N]` (WebSocket): every event of the
 //!   application as `{ seq, event, payload }`.
 //! - `POST /api/browser/*` and `POST /api/meeting-call/*`: the ColdPass
@@ -514,11 +516,12 @@ fn sync_wait(request: &[u8], server: &ApiServer) -> Vec<u8> {
         .map(Duration::from_millis)
         .unwrap_or_default()
         .min(MAX_SYNC_HOLD);
-    let revision = match after {
-        Some(after) => crate::sync_signal::wait_change(after, hold),
-        None => crate::sync_signal::generation(),
+    let requests_after = request_query_param(request, "locationRequests").and_then(|value| value.parse::<u64>().ok());
+    let (revision, location_requests) = match after {
+        Some(after) => crate::sync_signal::wait_change(after, requests_after, hold),
+        None => (crate::sync_signal::generation(), crate::sync_signal::location_requests()),
     };
-    json_response("200 OK", serde_json::json!({ "revision": revision }))
+    json_response("200 OK", serde_json::json!({ "revision": revision, "locationRequests": location_requests }))
 }
 
 fn health(server: &ApiServer) -> Vec<u8> {

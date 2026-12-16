@@ -20,6 +20,7 @@ mod backup;
 mod app_lifecycle;
 mod database;
 mod device_capabilities;
+mod device_location;
 pub mod diagnostics;
 mod finance;
 mod finance_agent_inputs;
@@ -78,6 +79,7 @@ mod library_documents;
 mod library_catalog;
 mod library_config;
 mod page_links;
+mod markdown_svg;
 mod note_page_mode;
 mod note_ink;
 mod note_preview;
@@ -212,6 +214,7 @@ pub fn create_app(paths: AppPaths, ports: HostPorts) -> AppContext {
     app.manage(commands::remote_speech::RemoteSpeechState::default());
     app.manage(connection::ConnectionState::default());
     app.manage(device_role::DeviceRoleState::default());
+    app.manage(device_location::DeviceLocationState::default());
     app.manage(host_client::HostClientState::default());
     app.manage(host_mirror::MirrorState::default());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -269,6 +272,7 @@ pub fn startup_hooks() -> Vec<TauriPlugin> {
         mobile_biometric::init(),
         mobile_directory_picker::init(),
         mobile_speech_permission::init(),
+        device_location::init(),
         services::speech_service::init_preload(),
     ]);
     hooks

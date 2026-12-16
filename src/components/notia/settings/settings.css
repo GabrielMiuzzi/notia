@@ -616,6 +616,13 @@
 .notia-settings-list-row { display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
 .notia-settings-list-name { flex: 1 1 auto; min-width: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .notia-settings-row-label > .notia-settings-list-name { flex: 0 1 auto; }
+.notia-location-history { margin-top: 6px; }
+.notia-location-history summary { cursor: pointer; min-height: 32px; display: inline-flex; align-items: center; }
+.notia-location-history ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.notia-settings-row-description a { color: var(--color-accent-text); }
+@media (pointer: coarse) {
+  .notia-location-history summary { min-height: 44px; }
+}
 .notia-settings-count { width: 96px; flex-shrink: 0; text-align: right; }
 
 .notia-settings-user { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; }

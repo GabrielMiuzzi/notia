@@ -2,9 +2,13 @@
 //! space, that reads, searches, suggests and changes that wiki's pages and
 //! nothing else. This module holds its rules: the tools, their arguments,
 //! the exact replacements of an edit, the body of a page apart from its
-//! frontmatter (which the wiki keeps: context, reading order, publication)
-//! and the context block of a turn. The app reads and writes the pages with
-//! the same checks as the editor of the site.
+//! frontmatter (which the wiki keeps: context, reading order, publication),
+//! the wiki's style guide (its voice and the conventions its pages share,
+//! which the assistant keeps so the wiki speaks with one voice; not a page
+//! template: each page's shape comes from its content) and the
+//! context block of a turn, with the pages around the open one. The app
+//! reads and writes the pages with the same checks as the editor of the
+//! site.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -20,6 +24,8 @@ pub const SEARCH_TOOL: &str = "wiki_search";
 pub const EDIT_TOOL: &str = "wiki_edit_page";
 pub const WRITE_TOOL: &str = "wiki_write_page";
 pub const CREATE_TOOL: &str = "wiki_create_page";
+/// Saves the wiki's style guide. It writes no page, so it asks nothing.
+pub const STYLE_TOOL: &str = "wiki_save_style";
 
 pub const WIKI_READ_TOOLS: [&str; 3] = [LIST_TOOL, READ_TOOL, SEARCH_TOOL];
 /// They ask for confirmation, with the change to check.
@@ -33,7 +39,7 @@ pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_KEPT_MESSAGES: usize = 200;
 
 pub fn is_wiki_tool(name: &str) -> bool {
-    WIKI_READ_TOOLS.contains(&name) || WIKI_WRITE_TOOLS.contains(&name)
+    WIKI_READ_TOOLS.contains(&name) || WIKI_WRITE_TOOLS.contains(&name) || name == STYLE_TOOL
 }
 
 pub fn is_wiki_write_tool(name: &str) -> bool {
@@ -156,6 +162,126 @@ fn check_body(body: &str) -> Result<(), BackendError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// The wiki's notes for its assistant: its rules and its style guide
+// ---------------------------------------------------------------------------
+
+/// Where the notes of each wiki's assistant are: a folder of the library
+/// per wiki, outside what a space can publish (a hidden folder), so they
+/// travel with the library and the Owner reads and corrects them in Notia.
+pub const WIKI_AGENT_DIRECTORY: &str = ".agent/wikis";
+/// Guidelines of one guide: small on purpose, as it goes in every turn.
+pub const MAX_STYLE_NOTES: usize = 40;
+pub const MAX_STYLE_NOTE_CHARS: usize = 400;
+pub const MAX_STYLE_CHARS: usize = 6_000;
+/// What a turn takes of the wiki's rules: they go in every turn.
+pub const MAX_RULES_CHARS: usize = 12_000;
+
+/// The folder of the assistant's notes of the space `space_id`.
+fn wiki_agent_folder(space_id: &str) -> String {
+    let name: String = space_id
+        .trim()
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || character == '-' || character == '_' { character } else { '-' })
+        .collect();
+    let name = name.trim_matches('-');
+    format!("{WIKI_AGENT_DIRECTORY}/{}", if name.is_empty() { "wiki" } else { name })
+}
+
+/// The note of the style guide of the space `space_id`, which the
+/// assistant keeps.
+pub fn style_path(space_id: &str) -> String {
+    format!("{}/style.md", wiki_agent_folder(space_id))
+}
+
+/// The note of the rules of the space `space_id`, which the Owner writes:
+/// the wiki's chat follows them as the agent follows `rules.md`.
+pub fn rules_path(space_id: &str) -> String {
+    format!("{}/rules.md", wiki_agent_folder(space_id))
+}
+
+/// What the note of the rules explains to the Owner when Notia creates it.
+const RULES_EXPLANATION: &str = "La IA del chat de esta wiki sigue estas reglas en cada turno, como el agente sigue las reglas de la biblioteca (`.agent/memory/rules.md`), que en ese chat no se usan. Esta nota no se publica: no se ve ni se puede abrir desde la wiki.";
+
+/// The note of the rules of a wiki that has none yet.
+pub fn rules_template(wiki: &str) -> String {
+    format!("# Reglas de la wiki «{wiki}»\n\n{RULES_EXPLANATION}\n\n")
+}
+
+/// The rules a turn of the wiki takes from its note: without frontmatter,
+/// at most `MAX_RULES_CHARS`; none while it only has its headings and the
+/// explanation Notia wrote.
+pub fn rules_of(source: &str) -> Option<String> {
+    let rules = without_frontmatter(source).trim();
+    let written = rules.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#') && line != RULES_EXPLANATION);
+    if !written {
+        return None;
+    }
+    if rules.chars().count() <= MAX_RULES_CHARS {
+        return Some(rules.to_string());
+    }
+    let kept: String = rules.chars().take(MAX_RULES_CHARS).collect();
+    Some(format!("{}\n[Las reglas siguen, pero son demasiado largas: se usan las primeras {MAX_RULES_CHARS} letras.]", kept.trim_end()))
+}
+
+/// The guidelines of a style guide: its `- ` or `* ` lines, as the
+/// assistant wrote them or the Owner corrected them.
+pub fn parse_style(source: &str) -> Vec<String> {
+    without_frontmatter(source)
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("- ").or_else(|| line.trim_start().strip_prefix("* ")))
+        .map(|note| note.trim().to_string())
+        .filter(|note| !note.is_empty())
+        .collect()
+}
+
+/// The note of a style guide with `notes`.
+pub fn render_style(wiki: &str, notes: &[String]) -> String {
+    let list: String = notes.iter().map(|note| format!("- {note}\n")).collect();
+    format!(
+        "# Estilo de la wiki «{wiki}»\n\nLa IA del chat de la wiki escribe y sigue esta guía para que la wiki tenga una sola voz: qué lenguaje usa y qué convenciones comparten sus páginas. No es un molde: la estructura de cada página sale de su contenido. Podés corregirla: cada línea que empieza con «- » es una pauta.\n\n{list}"
+    )
+}
+
+/// `wiki_save_style`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleArgs {
+    pub notes: Vec<String>,
+}
+
+/// The whole guide, one guideline per item, without repeated ones. Too
+/// long a guide goes back to the model, to sum it up.
+pub fn style_args(value: &Value) -> Result<StyleArgs, BackendError> {
+    let args: StyleArgs = arguments(STYLE_TOOL, value)?;
+    let mut notes: Vec<String> = Vec::with_capacity(args.notes.len());
+    for note in args.notes {
+        let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
+        let note = note.trim_start_matches(['-', '*']).trim().to_string();
+        if note.is_empty() || notes.iter().any(|kept| kept.eq_ignore_ascii_case(&note)) {
+            continue;
+        }
+        if note.chars().count() > MAX_STYLE_NOTE_CHARS {
+            return Err(BackendError::invalid_input(format!("Cada pauta tiene como mucho {MAX_STYLE_NOTE_CHARS} caracteres: partila o resumila.")));
+        }
+        notes.push(note);
+    }
+    if notes.is_empty() {
+        return Err(BackendError::invalid_input("La guía de estilo necesita al menos una pauta."));
+    }
+    let total: usize = notes.iter().map(|note| note.chars().count()).sum();
+    if notes.len() > MAX_STYLE_NOTES || total > MAX_STYLE_CHARS {
+        return Err(BackendError::invalid_input(format!(
+            "La guía tiene como mucho {MAX_STYLE_NOTES} pautas y {MAX_STYLE_CHARS} caracteres: uní las parecidas y quitá las que sobran."
+        )));
+    }
+    Ok(StyleArgs { notes })
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
 /// A page split in its frontmatter (with its closing line) and its body.
 pub fn split_page(source: &str) -> (&str, &str) {
     let body = without_frontmatter(source);
@@ -250,16 +376,116 @@ pub fn pages_view(name: &str, roots: &[String], pages: &[ListedPage<'_>], pendin
     json!({ "wiki": name, "folders": roots, "pageCount": pages.len(), "pages": pages })
 }
 
-/// The context of a turn of the wiki's chat: which wiki and which page the
-/// Owner has open. The pages themselves come from the tools.
-pub fn context_block(name: &str, page_count: usize, open_page: Option<(&str, &str)>) -> String {
-    let open = match open_page {
-        Some((path, title)) => format!("Página abierta ahora: «{title}» ({path})."),
-        None => "No hay una página abierta ahora.".to_string(),
+/// Pages on each side of the open one whose beginning goes in the turn.
+pub const AROUND_DISTANCE: usize = 2;
+/// Characters of the beginning of each of those pages.
+pub const AROUND_EXCERPT_CHARS: usize = 1_500;
+
+/// A page near another one in the reading order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Around<'a> {
+    /// How far (negative before it, positive after it).
+    pub offset: isize,
+    pub path: &'a str,
+    pub title: &'a str,
+}
+
+impl Around<'_> {
+    /// «anterior», «siguiente», «2 antes», «2 después».
+    pub fn position(&self) -> String {
+        match self.offset {
+            -1 => "anterior".to_string(),
+            1 => "siguiente".to_string(),
+            offset if offset < 0 => format!("{} antes", -offset),
+            offset => format!("{offset} después"),
+        }
+    }
+}
+
+/// The pages up to `distance` before and after `path` in the reading
+/// order `pages` (`(path, title)`), nearest first on each side.
+pub fn pages_around<'a>(pages: &[(&'a str, &'a str)], path: &str, distance: usize) -> Vec<Around<'a>> {
+    let Some(index) = pages.iter().position(|(page, _)| page.eq_ignore_ascii_case(path)) else {
+        return Vec::new();
     };
-    format!(
-        "Sos el asistente de escritura de la wiki «{name}» ({page_count} páginas), en el sitio de la wiki con su Owner. Este chat es de toda la wiki: sigue entre las páginas.\n{open}\nSolo trabajás sobre esta wiki, con sus herramientas wiki_*; no tenés la biblioteca, la memoria ni otras herramientas de Notia."
-    )
+    let before = (1..=distance).filter_map(|step| index.checked_sub(step).map(|at| (-(step as isize), at)));
+    let after = (1..=distance).map(|step| (step as isize, index + step)).filter(|(_, at)| *at < pages.len());
+    before.chain(after).map(|(offset, at)| Around { offset, path: pages[at].0, title: pages[at].1 }).collect()
+}
+
+/// The beginning of a page's body, up to `max_chars`, cut at a line.
+pub fn excerpt(source: &str, max_chars: usize) -> String {
+    let body = without_frontmatter(source).trim();
+    if body.chars().count() <= max_chars {
+        return body.to_string();
+    }
+    let cut: String = body.chars().take(max_chars).collect();
+    let cut = cut.rsplit_once('\n').map_or(cut.as_str(), |(head, _)| head).trim_end();
+    format!("{cut}\n[…]")
+}
+
+/// The context of a turn of the wiki's chat.
+pub struct TurnContext<'a> {
+    pub wiki: &'a str,
+    pub page_count: usize,
+    /// The page the Owner has open: `(path, title)`.
+    pub open_page: Option<(&'a str, &'a str)>,
+    /// The pages around it with the beginning of each.
+    pub around: Vec<(Around<'a>, String)>,
+    /// The wiki's style guide.
+    pub style: Vec<String>,
+    /// Where the guide is, for the Owner.
+    pub style_path: String,
+    /// Whether the Owner wrote rules for the wiki: they go with the
+    /// agent's rules, not here.
+    pub has_rules: bool,
+    /// Where the rules are, for the Owner.
+    pub rules_path: String,
+}
+
+/// The context block of a turn: which wiki, the page the Owner has open,
+/// the beginning of the pages around it (their language and how they
+/// present things) and the wiki's style guide. The pages themselves come
+/// from the tools.
+pub fn context_block(turn: &TurnContext<'_>) -> String {
+    let TurnContext { wiki, page_count, .. } = turn;
+    let mut text = format!(
+        "Sos el asistente de escritura de la wiki «{wiki}» ({page_count} páginas), en el sitio de la wiki con su Owner. Este chat es de toda la wiki: sigue entre las páginas.\n"
+    );
+    match turn.open_page {
+        Some((path, title)) => text.push_str(&format!("Página abierta ahora: «{title}» ({path}).\n")),
+        None => text.push_str("No hay una página abierta ahora.\n"),
+    }
+    text.push_str("Solo trabajás sobre esta wiki, con sus herramientas wiki_*; no tenés la biblioteca, la memoria ni otras herramientas de Notia.\n");
+    if !turn.around.is_empty() {
+        text.push_str("\nPáginas de alrededor de la abierta, en el orden de lectura (el principio de cada una). Lo que escribas en la abierta sigue su lenguaje y continúa desde lo que ya explican, sin repetirlo. Su estructura no es un molde: la de la abierta sale de su propio contenido:\n");
+        for (page, beginning) in &turn.around {
+            text.push_str(&format!("\n### {} — «{}» ({})\n{beginning}\n", page.position(), page.title, page.path));
+        }
+    }
+    if turn.has_rules {
+        text.push_str(&format!(
+            "\nEsta wiki tiene reglas propias: son las «Reglas de esta wiki» de tus reglas y valen por encima de la guía de estilo. Las escribe el Owner en Notia, en la nota {} de la biblioteca, que no se publica.\n",
+            turn.rules_path
+        ));
+    } else {
+        text.push_str(&format!(
+            "\nEsta wiki no tiene reglas propias. El Owner las escribe en Notia, en la nota {} de la biblioteca (no se publica; la abre en Configuraciones → Publicar → «Reglas de la IA»).\n",
+            turn.rules_path
+        ));
+    }
+    text.push_str("Si el Owner te pide una regla permanente para la wiki, decile que la agregue en esa nota: vos no la escribís. Cómo se escribe la wiki sí va a tu guía de estilo.\n");
+    text.push_str(&format!("\nGuía de estilo de esta wiki (tu memoria de su voz y sus convenciones, no un molde de página; está en la nota {} de la biblioteca):\n", turn.style_path));
+    if turn.style.is_empty() {
+        text.push_str(&format!(
+            "Todavía no hay guía. Antes de escribir o sugerir cambios, leé dos o tres páginas representativas y guardá con {STYLE_TOOL} qué lenguaje usan y qué convenciones comparten.\n"
+        ));
+    } else {
+        for note in &turn.style {
+            text.push_str(&format!("- {note}\n"));
+        }
+    }
+    text
 }
 
 /// What the person sees in the confirmation of a whole page.
@@ -351,6 +577,73 @@ mod tests {
         assert_eq!(view["pages"][0]["pendingChanges"], true);
         assert_eq!(view["pages"][1]["published"], false);
         assert_eq!(view["pages"][1]["folder"], "Wiki/sub");
-        assert!(context_block("Wiki", 2, Some(("Wiki/a.md", "A"))).contains("«A» (Wiki/a.md)"));
+    }
+
+    #[test]
+    fn the_turn_sees_the_pages_around_the_open_one_and_the_style_guide() {
+        let pages = [("W/a.md", "A"), ("W/b.md", "B"), ("W/c.md", "C"), ("W/d.md", "D"), ("W/e.md", "E")];
+        let around = pages_around(&pages, "w/c.md", 2);
+        let named: Vec<(String, &str)> = around.iter().map(|page| (page.position(), page.title)).collect();
+        assert_eq!(named, [("anterior".to_string(), "B"), ("2 antes".to_string(), "A"), ("siguiente".to_string(), "D"), ("2 después".to_string(), "E")]);
+        assert_eq!(pages_around(&pages, "W/a.md", 2).iter().map(|page| page.title).collect::<Vec<_>>(), ["B", "C"]);
+        assert!(pages_around(&pages, "W/x.md", 2).is_empty());
+
+        assert_eq!(excerpt("---\nx: 1\n---\n# A\nCorto.\n", 100), "# A\nCorto.");
+        assert_eq!(excerpt("# A\nlínea uno\nlínea dos\n", 15), "# A\nlínea uno\n[…]");
+
+        let turn = TurnContext {
+            wiki: "Wiki",
+            page_count: 5,
+            open_page: Some(("W/c.md", "C")),
+            around: vec![(around[0], "# B\nUsted configura…".to_string())],
+            style: vec!["Tutea al lector.".to_string()],
+            style_path: style_path("wiki"),
+            has_rules: true,
+            rules_path: rules_path("wiki"),
+        };
+        let text = context_block(&turn);
+        assert!(text.contains("«C» (W/c.md)"));
+        assert!(text.contains("### anterior — «B» (W/b.md)\n# B\nUsted configura…"));
+        assert!(text.contains("Su estructura no es un molde") && text.contains("no un molde de página"));
+        assert!(text.contains("nota .agent/wikis/wiki/style.md") && text.contains("- Tutea al lector."));
+        assert!(text.contains("tiene reglas propias") && text.contains("nota .agent/wikis/wiki/rules.md"));
+        let empty = context_block(&TurnContext { open_page: None, around: Vec::new(), style: Vec::new(), has_rules: false, ..turn });
+        assert!(empty.contains("No hay una página abierta") && empty.contains("Todavía no hay guía") && empty.contains(STYLE_TOOL));
+        assert!(empty.contains("no tiene reglas propias") && empty.contains("«Reglas de la IA»"));
+        assert!(!empty.contains("Páginas de alrededor"));
+    }
+
+    #[test]
+    fn the_style_guide_is_a_short_list_the_owner_can_correct() {
+        assert_eq!(style_path("wiki"), ".agent/wikis/wiki/style.md");
+        assert_eq!(style_path("../Mi wiki"), ".agent/wikis/Mi-wiki/style.md");
+        assert_eq!(style_path("///"), ".agent/wikis/wiki/style.md");
+        let args = style_args(&json!({ "notes": ["  Tutea   al lector. ", "- Títulos en infinitivo.", "tutea al lector.", ""] })).expect("args");
+        assert_eq!(args.notes, ["Tutea al lector.", "Títulos en infinitivo."]);
+        let note = render_style("Curso", &args.notes);
+        assert!(note.starts_with("# Estilo de la wiki «Curso»"));
+        // The Owner's corrections are read back, with `*` lines too.
+        let corrected = format!("{note}* Ejemplos en Python.\nTexto suelto.\n");
+        assert_eq!(parse_style(&corrected), ["Tutea al lector.", "Títulos en infinitivo.", "Ejemplos en Python."]);
+        assert!(style_args(&json!({ "notes": [] })).is_err());
+        assert!(style_args(&json!({ "notes": ["x".repeat(MAX_STYLE_NOTE_CHARS + 1)] })).is_err());
+        assert!(style_args(&json!({ "notes": (0..=MAX_STYLE_NOTES).map(|index| format!("Pauta {index}")).collect::<Vec<_>>() })).is_err());
+    }
+
+    #[test]
+    fn the_rules_of_a_wiki_are_a_hidden_note_the_owner_writes() {
+        assert_eq!(rules_path("curso-rust"), ".agent/wikis/curso-rust/rules.md");
+        assert_eq!(rules_path("../x"), ".agent/wikis/x/rules.md");
+        // Out of what a space may publish.
+        assert!(crate::public_spaces::publishable_path(&rules_path("curso-rust")).is_none());
+        let template = rules_template("Curso");
+        assert!(template.starts_with("# Reglas de la wiki «Curso»"));
+        // A note with only what Notia wrote has no rules yet.
+        assert_eq!(rules_of(&template), None);
+        assert_eq!(rules_of("---\ncontexto: x\n---\n\n"), None);
+        let written = format!("{template}- Cada página termina con ejercicios.\n");
+        assert_eq!(rules_of(&format!("---\ncontexto: x\n---\n{written}")).as_deref(), Some(written.trim()));
+        let long = rules_of(&"a".repeat(MAX_RULES_CHARS + 10)).expect("rules");
+        assert!(long.starts_with(&"a".repeat(MAX_RULES_CHARS)) && long.contains("demasiado largas"));
     }
 }

@@ -27,9 +27,13 @@ use super::ai_service::AiChatStreamDelta;
 const CATALOG_TTL: Duration = Duration::from_secs(10 * 60);
 const CATALOG_TIMEOUT_SECS: u64 = 20;
 const USAGE_TIMEOUT_SECS: u64 = 15;
-/// Answer tokens a call asks for at most. The Messages API, which Go
-/// translates some models to, needs a limit.
-const MAX_OUTPUT_TOKENS: u64 = 32_000;
+/// A streamed answer lasts as long as the model writes (a whole page in a
+/// tool call takes minutes): it fails only when nothing arrives for this
+/// long, or when it passes [`STREAM_MAX_DURATION`].
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const STREAM_MAX_DURATION: Duration = Duration::from_secs(30 * 60);
+/// Characters of a tool call's arguments between two progress lines.
+const CALL_PROGRESS_STEP: usize = 2_000;
 /// Longest provider detail shown in an error.
 const MAX_ERROR_DETAIL_CHARS: usize = 240;
 /// Reasoning efforts, least to most.
@@ -243,8 +247,11 @@ pub fn request_body(
     if let (Some(temperature), true) = (options.get("temperature"), capabilities.is_some_and(|model| model.temperature)) {
         body["temperature"] = temperature.clone();
     }
+    // The Messages API, which Go translates some models to, needs a limit:
+    // the model's own, whole, so a long answer (a page written in a tool
+    // call, after its reasoning) is not cut before the model can end it.
     if let Some(output) = capabilities.and_then(|model| model.output) {
-        body["max_tokens"] = json!(output.min(MAX_OUTPUT_TOKENS));
+        body["max_tokens"] = json!(output);
     }
     body
 }
@@ -298,6 +305,12 @@ pub fn parse_completion(payload: &Value) -> Result<Value, BackendError> {
     let message = payload
         .pointer("/choices/0/message")
         .ok_or_else(|| BackendError::new(BackendErrorCode::ProviderUnavailable, "OpenCode Go respondió sin un mensaje.", true))?;
+    let raw_calls = message.get("tool_calls").and_then(Value::as_array).into_iter().flatten().map(|call| {
+        let name = call.pointer("/function/name").and_then(Value::as_str).unwrap_or_default();
+        // Arguments sent as an object are whole; only text can be cut.
+        (name, call.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("{}"))
+    });
+    cut_call_error(payload.pointer("/choices/0/finish_reason").and_then(Value::as_str), raw_calls)?;
     let calls = message
         .get("tool_calls")
         .and_then(Value::as_array)
@@ -329,12 +342,25 @@ pub struct StreamedCompletion {
     content: String,
     thinking: String,
     /// Calls by their `index`, filled as their pieces arrive.
-    calls: Vec<(String, String, String)>,
+    calls: Vec<StreamedCall>,
+    /// Why the answer ended (`stop`, `tool_calls`, `length`…), once said.
+    finish_reason: Option<String>,
+}
+
+#[derive(Default)]
+struct StreamedCall {
+    id: String,
+    name: String,
+    arguments: String,
+    /// Characters of `arguments` the progress already told.
+    told: usize,
 }
 
 impl StreamedCompletion {
     /// One line of the event stream: text goes out as deltas, the pieces of
-    /// each call are joined for the end.
+    /// each call are joined for the end. A call's arguments (a whole page,
+    /// for a tool that writes one) take minutes and are not text the person
+    /// reads: the progress says which tool the model writes and how much.
     pub fn process_line(
         &mut self,
         line: &str,
@@ -350,6 +376,9 @@ impl StreamedCompletion {
             .map_err(|_| BackendError::new(BackendErrorCode::ProviderUnavailable, "OpenCode Go envió un fragmento ilegible.", true))?;
         if let Some(detail) = error_message(&payload) {
             return Err(failure(&detail));
+        }
+        if let Some(reason) = payload.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+            self.finish_reason = Some(reason.to_string());
         }
         let Some(delta) = payload.pointer("/choices/0/delta") else {
             return Ok(());
@@ -371,20 +400,33 @@ impl StreamedCompletion {
             if self.calls.len() <= index {
                 self.calls.resize_with(index + 1, Default::default);
             }
-            let (id, name, arguments) = &mut self.calls[index];
+            let part = &mut self.calls[index];
             if let Some(value) = call.get("id").and_then(Value::as_str).filter(|value| !value.is_empty()) {
-                *id = value.to_string();
+                part.id = value.to_string();
             }
-            if let Some(value) = call.pointer("/function/name").and_then(Value::as_str) {
-                if name.is_empty() {
-                    *name = value.to_string();
+            if let Some(value) = call.pointer("/function/name").and_then(Value::as_str).filter(|value| !value.trim().is_empty()) {
+                if part.name.is_empty() {
+                    part.name = value.trim().to_string();
+                    on_delta(AiChatStreamDelta::Thinking(format!("\n\n**Escribiendo `{}`…**\n\n", part.name)))?;
                 }
             }
             if let Some(value) = call.pointer("/function/arguments").and_then(Value::as_str) {
-                arguments.push_str(value);
+                part.arguments.push_str(value);
+                let written = part.arguments.chars().count();
+                if !part.name.is_empty() && written >= part.told + CALL_PROGRESS_STEP {
+                    part.told = written - written % CALL_PROGRESS_STEP;
+                    on_delta(AiChatStreamDelta::Thinking(format!("{} caracteres de `{}`\n\n", part.told, part.name)))?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// An answer that reached the token limit while it wrote a call: its
+    /// arguments are cut and the call cannot run.
+    pub fn check_not_cut(&self) -> Result<(), BackendError> {
+        let calls = self.calls.iter().map(|call| (call.name.as_str(), call.arguments.as_str()));
+        cut_call_error(self.finish_reason.as_deref(), calls)
     }
 
     /// The answer in the internal shape, as [`parse_completion`] gives it.
@@ -392,10 +434,30 @@ impl StreamedCompletion {
         let calls = self
             .calls
             .into_iter()
-            .filter(|(_, name, _)| !name.trim().is_empty())
-            .map(|(id, name, arguments)| json!({ "id": id, "function": { "name": name, "arguments": call_arguments(&arguments) } }))
+            .filter(|call| !call.name.trim().is_empty())
+            .map(|call| json!({ "id": call.id, "function": { "name": call.name, "arguments": call_arguments(&call.arguments) } }))
             .collect::<Vec<_>>();
         json!({ "message": { "role": "assistant", "content": self.content, "thinking": self.thinking, "tool_calls": calls } })
+    }
+}
+
+/// The error of an answer cut by the token limit (`finish_reason`
+/// `length`) in the middle of a call, whose arguments are then not JSON.
+/// Asking again writes the same and is cut again: the turn ends saying
+/// how to ask instead of the agent retrying a call that cannot run.
+fn cut_call_error<'a>(finish_reason: Option<&str>, calls: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), BackendError> {
+    if finish_reason != Some("length") {
+        return Ok(());
+    }
+    let cut = calls
+        .into_iter()
+        .find(|(name, arguments)| !name.trim().is_empty() && serde_json::from_str::<Value>(arguments).is_err());
+    match cut {
+        None => Ok(()),
+        Some((name, _)) => Err(BackendError::invalid_input(format!(
+            "La respuesta de la IA llegó a su largo máximo mientras escribía «{}» y se cortó, así que no se aplicó. Pedí el contenido por partes (por ejemplo, una sección por mensaje).",
+            name.trim()
+        ))),
     }
 }
 
@@ -448,8 +510,17 @@ fn request_error(error: &reqwest::Error) -> BackendError {
 }
 
 fn client(timeout_secs: u64) -> Result<reqwest::Client, BackendError> {
-    crate::http_client::client_builder()
-        .timeout(Duration::from_secs(timeout_secs))
+    build_client(crate::http_client::client_builder().timeout(Duration::from_secs(timeout_secs)))
+}
+
+/// Client of a streamed answer: no total limit of a whole answer, which a
+/// long one passes while it still arrives, but one between its pieces.
+fn stream_client() -> Result<reqwest::Client, BackendError> {
+    build_client(crate::http_client::client_builder().read_timeout(STREAM_IDLE_TIMEOUT).timeout(STREAM_MAX_DURATION))
+}
+
+fn build_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, BackendError> {
+    builder
         .user_agent(concat!("notia/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo preparar el cliente HTTP de OpenCode Go.", true))
@@ -596,7 +667,8 @@ pub async fn chat(
         ));
     }
     let stream = body.get("stream").and_then(Value::as_bool) == Some(true);
-    let request = with_key(client(timeout_secs)?.post(format!("{OPENCODE_GO_URL}/openai/v1/chat/completions")), api_key)
+    let http = if stream { stream_client()? } else { client(timeout_secs)? };
+    let request = with_key(http.post(format!("{OPENCODE_GO_URL}/openai/v1/chat/completions")), api_key)
         .header("x-opencode-session", session)
         .header(reqwest::header::ACCEPT, if stream { "text/event-stream" } else { "application/json" })
         .json(body);
@@ -632,6 +704,7 @@ pub async fn chat(
     if !buffer.is_empty() {
         round.process_line(&String::from_utf8_lossy(&buffer), on_delta)?;
     }
+    round.check_not_cut()?;
     Ok(round.into_payload())
 }
 
@@ -721,7 +794,7 @@ mod tests {
         let options = json!({ "num_ctx": 16384, "temperature": 0.1 });
         let body = request_body("glm-5.3", &messages, &json!([]), &json!("medium"), &options, Some(&model(&["low", "high"], true)), true);
         assert_eq!((body["reasoning_effort"].as_str(), body["temperature"].as_f64()), (Some("high"), Some(0.1)));
-        assert_eq!(body["max_tokens"], MAX_OUTPUT_TOKENS);
+        assert_eq!(body["max_tokens"], 128_000);
         assert!(body.get("tools").is_none() && body.get("num_ctx").is_none() && body.get("options").is_none());
         let kimi = request_body("kimi-k3", &messages, &json!([{ "type": "function" }]), &json!(false), &options, Some(&model(&["max"], false)), false);
         assert!(kimi.get("temperature").is_none());
@@ -768,7 +841,8 @@ mod tests {
         ] {
             round.process_line(line, &mut on_delta).unwrap();
         }
-        assert_eq!(deltas, ["t:Mir", "c:Ho", "c:la"]);
+        assert_eq!(deltas, ["t:Mir", "c:Ho", "c:la", "t:\n\n**Escribiendo `list_tasks`…**\n\n"]);
+        round.check_not_cut().unwrap();
         let message = &round.into_payload()["message"];
         assert_eq!(message["content"], "Hola");
         assert_eq!(message["tool_calls"][0]["function"]["arguments"]["board"], 1);
@@ -777,6 +851,55 @@ mod tests {
         let mut failed = StreamedCompletion::default();
         let error = failed.process_line("data: {\"error\":{\"message\":\"rate limited\"}}", &mut |_| Ok(())).unwrap_err();
         assert!(error.message.contains("rate limited"));
+    }
+
+    #[test]
+    fn a_long_call_tells_its_progress_while_the_model_writes_it() {
+        let mut round = StreamedCompletion::default();
+        let mut thinking = Vec::new();
+        let mut on_delta = |delta: AiChatStreamDelta| {
+            if let AiChatStreamDelta::Thinking(text) = delta {
+                thinking.push(text);
+            }
+            Ok(())
+        };
+        let piece = "x".repeat(900);
+        round
+            .process_line("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"wiki_write_page\",\"arguments\":\"\"}}]}}]}", &mut on_delta)
+            .unwrap();
+        for _ in 0..5 {
+            let line = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": piece } }] } }] });
+            round.process_line(&format!("data: {line}"), &mut on_delta).unwrap();
+        }
+        assert_eq!(
+            thinking,
+            ["\n\n**Escribiendo `wiki_write_page`…**\n\n", "2000 caracteres de `wiki_write_page`\n\n", "4000 caracteres de `wiki_write_page`\n\n"]
+        );
+        // The progress is not the model's reasoning.
+        assert_eq!(round.into_payload()["message"]["thinking"], "");
+    }
+
+    #[test]
+    fn a_call_cut_by_the_token_limit_ends_the_turn_saying_so() {
+        let mut round = StreamedCompletion::default();
+        for line in [
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"wiki_write_page\",\"arguments\":\"{\\\"content\\\":\\\"# Teor\"}}]}}]}",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}",
+        ] {
+            round.process_line(line, &mut |_| Ok(())).unwrap();
+        }
+        let error = round.check_not_cut().unwrap_err();
+        assert!(!error.retryable && error.message.contains("«wiki_write_page»"));
+
+        // A whole call that ends at the limit runs; so does a cut text answer.
+        assert!(cut_call_error(Some("length"), [("wiki_read_page", "{\"path\":\"a.md\"}")]).is_ok());
+        assert!(cut_call_error(Some("length"), Vec::<(&str, &str)>::new()).is_ok());
+        assert!(cut_call_error(Some("tool_calls"), [("wiki_write_page", "{\"content\":")]).is_ok());
+
+        let whole = json!({ "choices": [{ "finish_reason": "length", "message": { "content": "", "tool_calls": [
+            { "id": "c1", "function": { "name": "wiki_write_page", "arguments": "{\"content\": \"# Te" } }
+        ] } }] });
+        assert!(parse_completion(&whole).unwrap_err().message.contains("se cortó"));
     }
 
     #[test]
